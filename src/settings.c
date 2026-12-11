@@ -1,28 +1,34 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Settings: opened from the browser with R2, saved to $OD2_DATA/settings.conf. */
 #include "od2.h"
+#include "plat.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 Settings g_set = { 0, 60, 600, 0, 1, 16, 1, 0, 6, 0, { { FX_HPF, FX_LPF }, { FX_HPF, FX_LPF } }, 0,
-                   OUT_STEREO, 0, 0, 80, 1, 0, "", "" };
+                   OUT_STEREO, 0, 0, 80, 1, 0, "", "", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1000, 1,
+                   "folders", 0, 0, 1, 170 };
 static char g_path[1100];
+static const char *KN_CONF[NKEYNOTES] = { "camelot", "musical", "openkey" };   /* key_notation in settings.conf */
 
 static const int FPS_V[]   = { 30, 60 };
 static const int HPF_V[]   = { 300, 400, 600, 800, 1000, 1500 };
 static const int HEAD_V[]  = { 0, -3, -6, -9 };
 static const int RANGE_V[] = { 6, 10, 16, 100 };
 static const int ZOOM_V[]  = { 2, 3, 4, 6, 8, 12, 16 };
+static const int BRAKE_V[] = { 0, 250, 500, 1000, 2000 };
 #define N(a) ((int)(sizeof a / sizeof a[0]))
 
 static const char *NAMES[NSETTINGS] = {
     "Skin", "Frame rate", "HPF lock frequency", "Master headroom", "Key lock on new decks",
     "Pitch range", "Quantize", "Show DSP / FPS", "Default waveform zoom", "Crossfader curve",
     "Deck A stick UP", "Deck A stick DOWN", "Deck B stick UP", "Deck B stick DOWN",
-    "Play button quantization", "BPM range (track analysis)", "Button & MIDI mapping",
+    "Play button quantization", "Vinyl brake on stop", "Controller lights", "BPM range (track analysis)", "Key notation",
+    "Send stream feeds (loopMIDI)", "Button & MIDI mapping",
     "Audio routing & headphone cue", "Credits",
 };
 const char *settings_name(int i) { return i >= 0 && i < NSETTINGS ? NAMES[i] : ""; }
@@ -41,10 +47,14 @@ void settings_value(int i, char *b, size_t n) {
     case 9: snprintf(b, n, "%s", XCURVE_NAMES[g_set.xcurve]); break;
     case 10: case 11: case 12: case 13: snprintf(b, n, "%s", FX_NAMES[g_set.fx[(i - 10) / 2][(i - 10) % 2]]); break;
     case 14: snprintf(b, n, "%s", g_set.play_quant ? "QUANTIZED (with SYNC)" : "NOT QUANTIZED"); break;
+    case SET_BRAKE: if (g_set.brake_ms) snprintf(b, n, "%d ms", g_set.brake_ms); else snprintf(b, n, "OFF (instant stop)"); break;
+    case SET_LEDS: snprintf(b, n, "%s", g_set.midi_leds ? "ON" : "OFF"); break;
     case SET_BPM_RANGE:
         if (!g_set.bpm_range) snprintf(b, n, "AUTO");
         else snprintf(b, n, "%d - %d BPM", 50 + 10 * g_set.bpm_range, 2 * (50 + 10 * g_set.bpm_range));
         break;
+    case SET_KEYNOTE: snprintf(b, n, "%s", KEYN_NAMES[g_set.key_notation]); break;
+    case SET_FEEDS: snprintf(b, n, "%s", g_set.feeds ? "ON (BPM, samplers, HUD, lights)" : "OFF"); break;
     case SET_MAPPING: case SET_AUDIO: case SET_CREDITS: snprintf(b, n, "OPEN"); break;
     default: b[0] = 0;
     }
@@ -66,6 +76,9 @@ static void apply(int which) {
     g_eng.xcurve = g_set.xcurve;
     for (int k = 0; k < 2; k++) for (int s = 0; s < 2; s++) g_eng.fx_type[k][s] = g_set.fx[k][s];
     g_eng.play_quant = g_set.play_quant;
+    g_eng.brake_ms = g_set.brake_ms;
+    midiout_enable(g_set.midi_leds);
+    feeds_enable(g_set.feeds, now_seconds());     /* off by default: Mixxx stays the main DJ app */
     atomic_store(&g_bpm_lo, g_set.bpm_range ? 50 + 10 * g_set.bpm_range : 0);
     g_eng.out_mode = g_set.out_mode; g_eng.master_mono = g_set.master_mono;
     g_eng.cue_mix = g_set.cue_mix / 100.f; g_eng.cue_level = g_set.cue_level / 100.f; g_eng.hp_auto = g_set.hp_auto;
@@ -93,12 +106,36 @@ void settings_change(int i, int dir) {
     case 9: g_set.xcurve = (g_set.xcurve + dir + NXCURVES) % NXCURVES; break;
     case 10: case 11: case 12: case 13: { int *v = &g_set.fx[(i - 10) / 2][(i - 10) % 2]; *v = (*v + dir + NFX) % NFX; break; }
     case 14: g_set.play_quant = !g_set.play_quant; break;
+    case SET_BRAKE: g_set.brake_ms = step(BRAKE_V, N(BRAKE_V), g_set.brake_ms, dir); break;
+    case SET_LEDS: g_set.midi_leds = !g_set.midi_leds; break;
     case SET_BPM_RANGE: g_set.bpm_range = (g_set.bpm_range + dir + NBPMRANGES) % NBPMRANGES; g_ui.reanalyse = 1; break;
+    case SET_KEYNOTE: g_set.key_notation = (g_set.key_notation + dir + NKEYNOTES) % NKEYNOTES; break;
+    case SET_FEEDS: g_set.feeds = !g_set.feeds; break;
     case SET_MAPPING: case SET_AUDIO: case SET_CREDITS:
         g_ui.sub = i == SET_MAPPING ? 1 : i == SET_AUDIO ? 2 : 3;
         g_ui.sub_sel = 0; g_ui.sub_scroll = 0; g_ui.map_confirm = 0; return;
     }
     apply(i);
+}
+
+/* settings.conf feed_port_* keys, in PLAT_FEEDS slot order (bpm, samplers, hud, lights) */
+static const char *FEED_KEY[4] = { "feed_port_bpm", "feed_port_samplers", "feed_port_hud", "feed_port_lights" };
+/* "KEY = value" (spaces around = optional): the value, trimmed into dst; 0 if the line is another key */
+static int conf_str(const char *line, const char *key, char *dst, size_t n) {
+    size_t k = strlen(key);
+    if (strncmp(line, key, k)) return 0;
+    const char *p = line + k;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '=') return 0;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    size_t l = strlen(p);
+    while (l > 0 && (p[l - 1] == ' ' || p[l - 1] == '\t')) l--;
+    char tmp[400];
+    if (l >= sizeof tmp) l = sizeof tmp - 1;
+    memcpy(tmp, p, l); tmp[l] = 0;
+    str_copy(dst, n, tmp);                            /* bounded (63 bytes), never cuts a UTF-8 character */
+    return 1;
 }
 
 void settings_load(const char *data_dir) {
@@ -113,6 +150,19 @@ void settings_load(const char *data_dir) {
             line[strcspn(line, "\r\n")] = 0;
             if (!strncmp(line, "out_dev = ", 10)) { snprintf(g_set.out_dev, sizeof g_set.out_dev, "%s", line + 10); continue; }
             if (!strncmp(line, "cue_dev = ", 10)) { snprintf(g_set.cue_dev, sizeof g_set.cue_dev, "%s", line + 10); continue; }
+            { int hit = 0; for (int p = 0; p < 4 && !hit; p++) hit = conf_str(line, FEED_KEY[p], g_set.feed_port[p], sizeof g_set.feed_port[p]);
+              if (hit) continue; }
+            if (!strncmp(line, "midi_ignore = ", 14)) { str_copy(g_set.midi_ignore, sizeof g_set.midi_ignore, line + 14); continue; }
+            if (!strncmp(line, "helper_source = ", 16)) { str_copy(g_set.helper_source, sizeof g_set.helper_source, line + 16); continue; }
+            if (!strncmp(line, "helper_sort = ", 14)) {
+                static const char *SK[] = { "none", "artist", "title", "bpm", "key", "length" };
+                for (int i = 0; i < 6; i++) if (!strcmp(line + 14, SK[i])) g_set.helper_sort = i;
+                continue;
+            }
+            if (!strncmp(line, "key_notation = ", 15)) {   /* camelot (default) / musical / openkey */
+                for (int i = 0; i < NKEYNOTES; i++) if (!strcmp(line + 15, KN_CONF[i])) g_set.key_notation = i;
+                continue;
+            }
             if (sscanf(line, " %63[a-z_] = %d", k, &v) != 2) continue;
             if (!strcmp(k, "skin")) g_set.skin = v < 0 || v >= NSKINS ? 0 : v;
             else if (!strcmp(k, "fps")) g_set.fps = v >= 45 ? 60 : 30;
@@ -133,9 +183,32 @@ void settings_load(const char *data_dir) {
             else if (!strcmp(k, "cue_mix")) g_set.cue_mix = v < 0 ? 0 : v > 100 ? 100 : v;
             else if (!strcmp(k, "cue_level")) g_set.cue_level = v < 0 ? 0 : v > 100 ? 100 : v;
             else if (!strcmp(k, "hp_auto_master")) g_set.hp_auto = v != 0;
+            else if (!strcmp(k, "brake_ms")) g_set.brake_ms = v < 0 ? 0 : v > 5000 ? 5000 : v;
+            else if (!strcmp(k, "midi_leds")) g_set.midi_leds = v != 0;
+            else if (!strcmp(k, "helper")) g_set.helper = v != 0;
+            else if (!strcmp(k, "helper_x")) g_set.helper_x = v;
+            else if (!strcmp(k, "helper_y")) g_set.helper_y = v;
+            else if (!strcmp(k, "helper_w")) g_set.helper_w = v < 0 ? 0 : v;
+            else if (!strcmp(k, "helper_h")) g_set.helper_h = v < 0 ? 0 : v;
+            else if (!strcmp(k, "helper_top")) g_set.helper_top = v != 0;
+            else if (!strcmp(k, "win_x")) g_set.win_x = v;
+            else if (!strcmp(k, "win_y")) g_set.win_y = v;
+            else if (!strcmp(k, "win_w")) g_set.win_w = v < 0 ? 0 : v;
+            else if (!strcmp(k, "win_h")) g_set.win_h = v < 0 ? 0 : v;
+            else if (!strcmp(k, "helper_sort_desc")) g_set.helper_sort_desc = v != 0;
+            else if (!strcmp(k, "helper_sidebar")) g_set.helper_sidebar = v != 0;
+            else if (!strcmp(k, "helper_sidebar_w")) g_set.helper_sidebar_w = v < 80 ? 80 : v > 600 ? 600 : v;
         }
         fclose(f);
         od2_log("settings: loaded %s", g_path);
+    }
+    plat_midi_set_ignore(g_set.midi_ignore);
+    {                                                 /* before the first MIDI poll: the feed ports are refused as input / lights */
+        const char *fp[PLAT_FEEDS];
+        for (int p = 0; p < PLAT_FEEDS; p++) fp[p] = g_set.feed_port[p];
+        plat_midi_set_feed_ports(fp);
+        od2_log("settings: feed ports \"%s\", \"%s\", \"%s\", \"%s\"", plat_midi_feed_name(0), plat_midi_feed_name(1),
+                plat_midi_feed_name(2), plat_midi_feed_name(3));
     }
     apply(-1);
 }
@@ -153,8 +226,28 @@ void settings_save(void) {
     fprintf(f, "# fx: 0 off 1 low-pass 2 high-pass 3 echo 4 reverb 5 roll 6 gate 7 crush 8 flanger 9 noise\n");
     fprintf(f, "play_quant = %d\n", g_set.play_quant);
     fprintf(f, "bpm_range = %d\n", g_set.bpm_range);
+    fprintf(f, "brake_ms = %d\n", g_set.brake_ms);
+    fprintf(f, "midi_leds = %d\n", g_set.midi_leds);
+    fprintf(f, "key_notation = %s\n", KN_CONF[g_set.key_notation >= 0 && g_set.key_notation < NKEYNOTES ? g_set.key_notation : 0]);
     fprintf(f, "out_mode = %d\nmaster_mono = %d\ncue_mix = %d\ncue_level = %d\nhp_auto_master = %d\n", g_set.out_mode, g_set.master_mono, g_set.cue_mix, g_set.cue_level, g_set.hp_auto);
     fprintf(f, "out_dev = %s\ncue_dev = %s\n", g_set.out_dev, g_set.cue_dev);
+    fprintf(f, "# midi_ignore: MIDI ports never picked as the controller and never sent lights,\n"
+               "# parts of their names separated by ; (max 16, any case), e.g. midi_ignore = My Lights;Drum Pads\n");
+    fprintf(f, "midi_ignore = %s\n", g_set.midi_ignore);
+    fprintf(f, "# feed_port_*: loopMIDI port names of the stream feeds (Settings > Send stream feeds); a port whose name\n"
+               "# contains one (any case) counts. Never used as the controller or for lights. Empty = default. Restart to apply.\n");
+    for (int p = 0; p < 4; p++) fprintf(f, "%s = %s\n", FEED_KEY[p], plat_midi_feed_name(p));
+    if (g_set.helper_w > 0)                       /* desktop helper window (song list / sampler pads) */
+        fprintf(f, "helper = %d\nhelper_x = %d\nhelper_y = %d\nhelper_w = %d\nhelper_h = %d\nhelper_top = %d\n",
+                g_set.helper, g_set.helper_x, g_set.helper_y, g_set.helper_w, g_set.helper_h, g_set.helper_top);
+    if (g_set.win_w > 0 && g_set.win_h > 0)       /* desktop deck window, as it was last (not fullscreen) */
+        fprintf(f, "win_x = %d\nwin_y = %d\nwin_w = %d\nwin_h = %d\n", g_set.win_x, g_set.win_y, g_set.win_w, g_set.win_h);
+    {                                             /* its song list: folders or a crate, sort, crate sidebar */
+        static const char *SK[] = { "none", "artist", "title", "bpm", "key", "length" };
+        int sk = g_set.helper_sort >= 0 && g_set.helper_sort < 6 ? g_set.helper_sort : 0;
+        fprintf(f, "helper_source = %s\nhelper_sort = %s\nhelper_sort_desc = %d\nhelper_sidebar = %d\nhelper_sidebar_w = %d\n",
+                g_set.helper_source[0] ? g_set.helper_source : "folders", SK[sk], g_set.helper_sort_desc, g_set.helper_sidebar, g_set.helper_sidebar_w);
+    }
     fclose(f);
     od2_log("settings: saved");
 }

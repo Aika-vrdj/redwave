@@ -1,5 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* decks4all -- a two-deck DJ player for 720x720 handhelds.
  *
  * Threads:
@@ -21,8 +22,10 @@
 #include <SDL2/SDL.h>
 #include <stdint.h>
 #include <stdatomic.h>
+#include <stdio.h>
 
 #define OD2_VERSION "1.0"
+#define APP_NAME "Red Wave"            /* the name people see; data folder, exe and OD2_ names stay decks4all */
 
 /* ---- layout ------------------------------------------------------------ */
 /* The layout is drawn in logical pixels. 720x720 is the reference: there
@@ -55,7 +58,10 @@ typedef struct Track {
     char     path[1024];
     char     title[256];
     char     artist[256];
-    char     key[16];
+    char     key[16];                   /* the tag's TKEY text, as written */
+    _Atomic int key_id;                 /* musical key 1-24 (keys.c), 0 unknown: tag, else Mixxx import, else detected */
+    _Atomic int key_src;                /* KEYSRC_* */
+    int      key_need;                  /* set before the loader starts: detect the key while decoding */
 
     int      rate;                      /* == engine output rate */
     int16_t *chunk[MAX_CHUNKS];
@@ -72,6 +78,10 @@ typedef struct Track {
     double   audio_start;               /* seconds: first audible sound */
     double   default_cue;               /* seconds */
     float    wave_gain;                 /* display normalisation */
+
+    /* cue points kept in <cache>/<hash>.cues (UI thread only), seconds, -1 = none */
+    double   hotcue[8];
+    double   saved_cue;
 
     _Atomic int cancel;
     SDL_Thread *thread;
@@ -90,9 +100,19 @@ typedef struct {
     uint8_t *wave; int wave_cols;
     double confidence;
     int    user_grid;             /* bpm / first_beat come from the grid editor */
+    int    key, key_done;         /* detected key 1-24 (0 none found); key_done: detection ran (the cache has a key) */
+    double key_conf;
 } AnalysisResult;
 int       analyzer_finish(Analyzer *a, AnalysisResult *r);
 void      analyzer_free(Analyzer *a);
+void      analyzer_want_key(Analyzer *a, int on);   /* before the first feed: detect the key from the same stream */
+/* key detection on its own (analysis.c): chroma of the whole track -> 24 key profiles */
+typedef struct KeyDet KeyDet;
+KeyDet   *keydet_new(int rate);
+void      keydet_feed(KeyDet *k, const int16_t *stereo, int frames);
+int       keydet_finish(KeyDet *k, double *confidence);  /* key 1-24, 0 none */
+void      keydet_free(KeyDet *k);
+void      keydet_dump(const KeyDet *k, FILE *f);          /* research (keytest) */
 
 /* ---- decoding (track.c) ------------------------------------------------ */
 typedef struct Decoder Decoder;
@@ -103,6 +123,7 @@ int      decoder_read(Decoder *d, int16_t *out, int max);
 void     decoder_close(Decoder *d);
 int      is_audio_file(const char *name);
 void     read_tags(const char *path, char *title, size_t tn, char *artist, size_t an, char *key, size_t kn);
+void     tags_from_filename(const char *path, char *title, size_t tn, char *artist, size_t an);   /* no file access */
 
 Track   *track_load(const char *path, int rate, const char *cache_dir);   /* async */
 void     track_retain(Track *t);
@@ -119,12 +140,17 @@ static inline float track_sample(const Track *t, int64_t frame, int ch) {
 /* ---- cache (track.c) --------------------------------------------------- */
 int  cache_load(const char *cache_dir, const char *path, AnalysisResult *r);   /* applies a grid override */
 int  cache_load_raw(const char *cache_dir, const char *path, AnalysisResult *r);
+int  cache_load_info(const char *cache_dir, const char *path, AnalysisResult *r);   /* header + grid override, no waveform */
 void cache_save(const char *cache_dir, const char *path, const AnalysisResult *r);
+void cache_set_key(const char *cache_dir, const char *path, int key);   /* adds / replaces the key of a cache file */
 /* grid editor overrides: <cache>/<hash>.grid, kept apart from the analysis
  * cache so re-analysis never overwrites a hand-made grid */
 int  grid_override_load(const char *cache_dir, const char *path, double *bpm, double *first_beat);
 void grid_override_save(const char *cache_dir, const char *path, double bpm, double first_beat);
 void grid_override_clear(const char *cache_dir, const char *path);
+/* hot cues + main cue: <cache>/<hash>.cues, loaded by track_load(), saved on change */
+void cues_save(const Track *t);
+const char *track_cache_dir(void);                 /* the cache folder tracks load from */
 
 /* ---- DSP pieces (engine.c) --------------------------------------------- */
 typedef struct { float ic1[2], ic2[2]; float cut, cur_cut; int mode; } Svf;
@@ -137,7 +163,7 @@ typedef struct {
     float  out[WS_HS * 2];
     int    out_avail, out_read;
     double in_pos;                /* nominal input position, frames */
-    int64_t prev_start;           /* start of the previous grain */
+    double prev_start;            /* start of the previous grain (whole frames unless the key is shifted) */
     int    primed;
 } Wsola;
 
@@ -168,24 +194,52 @@ float fx_division(float amount);
 typedef struct Deck {
     int     id;                   /* 0 = A, 1 = B */
     Track  *track;
+    int     load_seq;             /* bumped by deck_load (UI thread), for the now-playing feed */
 
     double  pos;                  /* frames */
     int     playing;
     double  tempo;                /* pitch fraction, e.g. 0.025 = +2.5 % */
     double  range;                /* 0.08, 0.16, 0.50 */
     int     keylock;
+    int     key_shift;            /* semitones -12..12 (UI writes under engine_lock; 0 on load) */
+    int     ks_path;              /* audio: key lock off and shifted since the deck started: stays on WSOLA (see deck_render) */
+    int     ks_still;             /* audio: key lock off, standing still on the WSOLA path: silent; fade in when it moves again */
 
     float   jog;                  /* stick, -1..1 */
     _Atomic int spin_req;         /* UI: bump to start a backspin (playing decks only) */
     int     spin_seen, spin;      /* audio thread: last request handled, spin running */
     float   spin_t, spin_v0;      /* seconds into the spin, speed it started from */
+    /* vinyl brake (PLAY on a playing deck): the speed falls to 0, then the deck
+     * pauses. Started / cancelled by the UI under engine_lock(), run by the
+     * audio thread; playing stays 1 until the deck has actually stopped */
+    int     brake;                /* running */
+    float   brake_t, brake_len;   /* seconds into it, its length */
+    double  brake_v0;             /* speed it started from */
+    float   brake_gain;           /* audio: fade gain at the end of the last brake block */
+    int     brake_cut;            /* PLAY cancelled the brake: the next block joins on smoothly */
     float   filter;               /* net stick FX for display / idle checks: fx_amt[0] - fx_amt[1] */
     float   fx_amt[2];            /* stick FX amounts 0..1: [0] the UP effect, [1] the DOWN effect
                                      (independent, so one can be locked while the other is played) */
     float   volume;               /* channel fader 0..1 */
+    float   trim;                 /* TRIM knob 0..1: 0 silent, 0.5 = 0 dB, 1 = +12 dB (UI writes) */
+    float   trim_g;               /* smoothed trim gain (audio thread) */
+
+    /* MIDI jog wheel: the UI adds wheel ticks, the audio thread takes them */
+    _Atomic int mj_ticks;
+    int     mj_touch;             /* top platter touched (UI writes) */
+    int     mj_follow;            /* audio: platter mode, the playhead follows mj_target */
+    double  mj_target;            /* frames */
+    double  mj_speed;             /* audio: platter speed (inertia) */
+    float   mj_vel;               /* audio: wheel speed for the nudge, ticks/s */
+    float   mj_gain;              /* audio: platter gain of the last block */
+    int     mj_was;               /* audio: last block was in platter mode */
+    float   mj_last[2], mj_dc[2]; /* audio: last output sample, fading offset after a mode switch */
 
     double  cue;                  /* frames */
-    int     cue_preview;          /* playing only while CUE is held */
+    int     cue_preview;          /* playing only while CUE (or a hot cue pad) is held */
+    int     hc_preview;           /* main thread: hot cue pad i+1 whose hold started cue_preview, 0 = CUE / none.
+                                   * May be stale after the audio thread ends a preview (end of track, brake):
+                                   * readers always check cue_preview too. */
 
     int     loop_on;
     double  loop_start, loop_end; /* frames */
@@ -244,6 +298,7 @@ typedef struct Engine {
     float   xf_s;                 /* smoothed crossfader position (audio thread) */
     int     fx_type[2][2];        /* [deck][0 up, 1 down] */
     int     play_quant;           /* PLAY quantized while SYNC is on */
+    int     brake_ms;             /* vinyl brake when PLAY stops a deck, 0 = instant stop */
     /* audio routing (see engine_routing_apply) */
     int     out_mode;             /* OUT_STEREO, OUT_SPLIT, OUT_QUAD, OUT_TWO */
     int     out_channels;         /* channels of the master device as opened */
@@ -291,6 +346,7 @@ void    engine_unlock(void);
 /* deck commands -- call from the UI thread */
 void    deck_load(Deck *d, Track *t);
 void    deck_play(Deck *d);
+void    deck_brake(Deck *d);                        /* brake a playing deck now (whatever brake_ms says) */
 void    deck_cue_down(Deck *d);
 void    deck_cue_up(Deck *d);
 void    deck_sync_toggle(Deck *d);
@@ -299,9 +355,17 @@ void    deck_loop_scale(Deck *d, float factor);
 void    deck_keylock_toggle(Deck *d);
 void    deck_tempo_nudge(Deck *d, double delta);    /* user tempo change */
 void    deck_tempo_reset(Deck *d);
+void    deck_bpm_step(Deck *d, int dir);          /* BPM_UP / BPM_DOWN: effective BPM +-1.0 (a synced follower is unsynced first) */
 void    deck_beat_jump(Deck *d, int beats);
 void    deck_seek_seconds(Deck *d, double s);
 void    deck_hpf_toggle(Deck *d);
+void    deck_hotcue(Deck *d, int i);                /* i 0..7: set when empty, jump while playing, else preview while held */
+void    deck_hotcue_up(Deck *d, int i);             /* pad released: a preview from it stops back on the hot cue */
+void    deck_hotcue_delete(Deck *d, int i);
+void    deck_jog_ticks(Deck *d, int ticks);         /* MIDI wheel: nudge / scrub / scratch */
+void    deck_jog_touch(Deck *d, int on);
+void    deck_jog_search(Deck *d, int ticks);        /* fast search */
+float   trim_gain(float knob);                      /* 0..1 knob -> linear gain (0, 1, 3.98) */
 float   eq_band_gain(float knob);                   /* 0..1 knob -> linear gain */
 /* smooth display position in frames (UI thread only) */
 double  deck_display_pos(int k, double now);
@@ -317,35 +381,91 @@ const char *deck_message(void);                     /* last command feedback */
 /* ---- library (library.c) ----------------------------------------------- */
 typedef struct {
     char   path[1024];
-    char   rel[512];              /* path under the music dir */
+    char   rel[512];              /* path under the music dir (a list source: the file name) */
     char   title[256], artist[256], key[16];
     double bpm, duration;
-    int    state;                 /* 0 pending, 1 analysed, -1 failed */
+    int    state;                 /* 0 pending, 1 analysed, -1 failed (or missing) */
     int    user_grid;             /* grid edited by hand */
     int    kind;                  /* LIB_TRACK, LIB_DIR (a sub-folder), LIB_UP (the parent folder) */
+    int    missing;               /* a list source's file that is not on disk: shown, never loaded */
+    int    info;                  /* tags / cache / on-disk check done (the worker does it, the UI thread applies it) */
+    int    named;                 /* artist / title came from the list (#EXTINF): the tags do not replace them */
+    int    key_id, key_src;       /* musical key 1-24 (0 unknown) and where it came from (KEYSRC_*); key[] keeps the tag's text */
 } LibEntry;
 enum { LIB_TRACK, LIB_DIR, LIB_UP };
+enum { LIBSRC_FOLDER, LIBSRC_LIST };
 
+/* one track of a crate (crates.c) / of a list source: strings are malloc'd */
+typedef struct { char *path, *artist, *title; int secs; } CrateItem;
+
+/* Threads: the UI thread is the only one that changes e / n (always under mu,
+ * and only while the worker is stopped: library_close() joins it). The worker
+ * reads e[i].path / kind without the lock (nothing moves under it). Opening a
+ * source does no file access per track: the worker reads tags, the cache and
+ * whether the file is there, and queues that under mu; library_poll() (UI
+ * thread, every frame) copies the queue into e. BPM results of the worker and
+ * the track loaders go in through library_note() under mu. */
 typedef struct {
-    char      root[1024];         /* the folder on screen ("" = the drive list on Windows) */
+    char      root[1024];         /* the folder browsed ("" = the drive list on Windows); kept while a list is open */
     char      cache[1024];
+    int       src;                /* LIBSRC_FOLDER: root; LIBSRC_LIST: the paths of a crate */
+    char      src_name[256];      /* LIBSRC_LIST: the crate's name */
     LibEntry *e;
-    int       n, ntracks, ndirs;
+    int       n, ntracks, ndirs, nmissing;
     SDL_mutex *mu;
     SDL_Thread *worker;
     _Atomic int stop;
     _Atomic int pause;            /* set while a deck is loading */
     _Atomic int done;
+    _Atomic int notes;            /* bumped whenever a BPM / length arrives (re-sorting) */
     int       rate;
+    int       gen;                /* bumped whenever e changes (open, rescan, list add / remove) */
+    int       infos;              /* bumped (UI thread) whenever library_poll() changed names / keys / missing */
 } Library;
 
 extern Library g_lib;
 void library_open(const char *root, const char *cache, int rate);
-void library_close(void);
+void library_close(void);                /* stops and joins the worker */
 void library_reopen(const char *root);   /* browse another folder */
+void library_open_list(const char *name, const CrateItem *it, int n);   /* a crate as the source */
+void library_list_add(const CrateItem *it, int n);                  /* the open list: more tracks */
+void library_list_remove(const char *const *paths, int n);          /* the open list: fewer tracks */
+int  library_find(const char *path);     /* index of a path in g_lib.e, -1 */
+int  library_poll(void);                 /* UI thread: apply what the worker read; 1 if anything changed */
+int  library_wait(int ms);               /* tests: wait for the worker (polling), 1 if done */
 void library_parent(const char *dir, char *out, size_t n);   /* "" at the top */
 void library_note(const char *path, const AnalysisResult *r);
+void library_note_key(const char *path, int key, int src);   /* a key found for a track (loader / worker) */
 void library_set_grid(const char *path, double bpm, int user_grid);
+/* paths: '\' -> '/' on Windows; same file: separators ignored, case-insensitive on Windows */
+void path_norm(char *p);
+int  path_same(const char *a, const char *b);
+void str_copy(char *dst, size_t n, const char *src);   /* snprintf "%s" without cutting a UTF-8 character */
+/* the search fold: UTF-8 code points, A-Z and Latin-1 letters to lower-case ASCII ("Beyoncé" = "beyonce") */
+unsigned fold_cp(unsigned c);
+unsigned fold_next(const char **s);       /* next code point of s, folded */
+int      fold_cmp(const char *a, const char *b);
+
+/* ---- crates (crates.c): <data>/crates/<name>.m3u8, UI thread only ---------- */
+#define CRATE_NAME_MAX 100
+void crates_init(const char *data_dir);
+int  crates_count(void);                  /* sorted by name, case- and accent-insensitive */
+const char *crate_name(int i);
+int  crate_ntracks(int i);
+const char *crate_file(int i);            /* its .m3u8 */
+const CrateItem *crate_items(int i, int *n);
+int  crate_find(const char *name);        /* -1 */
+int  crate_create(const char *name, char *msg, size_t mn);               /* index, -1 (msg says why) */
+int  crate_rename(int i, const char *name, char *msg, size_t mn);        /* new index, -1 */
+int  crate_delete(int i);                 /* removes the .m3u8 only, never music */
+int  crate_has(int i, const char *path);
+int  crate_add(int i, const CrateItem *it, int n, int *dups);           /* added; saves */
+int  crate_insert_at(int i, const CrateItem *it, const int *pos, int n); /* undo: back where they were */
+int  crate_remove(int i, const char *const *paths, int n, CrateItem **out, int **pos);   /* removed (out: copies, malloc'd) */
+void crate_items_free(CrateItem *it, int n);
+int  crate_file_name(const char *name, char *out, size_t n);             /* tests: sanitized file name */
+int  m3u8_read(const char *file, char *name, size_t nn, CrateItem **it, int *n);       /* 0 ok */
+int  m3u8_write(const char *file, const char *name, const CrateItem *it, int n);       /* atomic; 0 ok */
 
 /* ---- grid editor (editor.c) -------------------------------------------- */
 typedef struct {
@@ -377,6 +497,8 @@ void   editor_round_bpm(void);
 void   editor_revert(void);
 void   editor_auto(void);
 int    editor_bar_beat(double s, int *bar, int *beat); /* 0 before the grid */
+void   deck_grid_snap(int k);     /* live deck: nearest beat onto the playhead, saved as .grid */
+void   deck_grid_undo(int k);     /* the grid from before that deck's last snap */
 
 /* ---- pad buttons (named by the label printed on the R36 Ultra) ---------- */
 enum { B_A, B_B, B_X, B_Y, B_L1, B_R1, B_L2, B_R2, B_SELECT, B_START, B_L3, B_R3,
@@ -389,14 +511,40 @@ enum {
     ACT_A_CUE, ACT_A_PLAY, ACT_A_SYNC, ACT_A_LOOP, ACT_A_LOOP_X2, ACT_A_LOOP_HALF,
     ACT_A_KEYLOCK, ACT_A_HPF, ACT_A_TEMPO0, ACT_A_JUMP_FWD, ACT_A_JUMP_BACK, ACT_A_PFL,
     ACT_A_KILL_HI, ACT_A_KILL_MID, ACT_A_KILL_LOW, ACT_A_EQ_RESET,
+    ACT_A_HOTCUE_1, ACT_A_HOTCUE_2, ACT_A_HOTCUE_3, ACT_A_HOTCUE_4, ACT_A_HOTCUE_5, ACT_A_HOTCUE_6, ACT_A_HOTCUE_7, ACT_A_HOTCUE_8,
+    ACT_A_HOTCUE_DEL_1, ACT_A_HOTCUE_DEL_2, ACT_A_HOTCUE_DEL_3, ACT_A_HOTCUE_DEL_4,
+    ACT_A_HOTCUE_DEL_5, ACT_A_HOTCUE_DEL_6, ACT_A_HOTCUE_DEL_7, ACT_A_HOTCUE_DEL_8,
+    ACT_A_JOG_TOUCH, ACT_A_GRID_SNAP, ACT_A_GRID_UNDO, ACT_A_BRAKE,
+    ACT_A_KEY_UP, ACT_A_KEY_DOWN, ACT_A_KEY_RESET, ACT_A_KEY_SYNC,
+    ACT_A_JUMP_FWD_8, ACT_A_JUMP_BACK_8, ACT_A_SYNC_RESET,
+    ACT_A_BPM_UP, ACT_A_BPM_DOWN,
     ACT_B_CUE, ACT_B_PLAY, ACT_B_SYNC, ACT_B_LOOP, ACT_B_LOOP_X2, ACT_B_LOOP_HALF,
     ACT_B_KEYLOCK, ACT_B_HPF, ACT_B_TEMPO0, ACT_B_JUMP_FWD, ACT_B_JUMP_BACK, ACT_B_PFL,
     ACT_B_KILL_HI, ACT_B_KILL_MID, ACT_B_KILL_LOW, ACT_B_EQ_RESET,
+    ACT_B_HOTCUE_1, ACT_B_HOTCUE_2, ACT_B_HOTCUE_3, ACT_B_HOTCUE_4, ACT_B_HOTCUE_5, ACT_B_HOTCUE_6, ACT_B_HOTCUE_7, ACT_B_HOTCUE_8,
+    ACT_B_HOTCUE_DEL_1, ACT_B_HOTCUE_DEL_2, ACT_B_HOTCUE_DEL_3, ACT_B_HOTCUE_DEL_4,
+    ACT_B_HOTCUE_DEL_5, ACT_B_HOTCUE_DEL_6, ACT_B_HOTCUE_DEL_7, ACT_B_HOTCUE_DEL_8,
+    ACT_B_JOG_TOUCH, ACT_B_GRID_SNAP, ACT_B_GRID_UNDO, ACT_B_BRAKE,
+    ACT_B_KEY_UP, ACT_B_KEY_DOWN, ACT_B_KEY_RESET, ACT_B_KEY_SYNC,
+    ACT_B_JUMP_FWD_8, ACT_B_JUMP_BACK_8, ACT_B_SYNC_RESET,
+    ACT_B_BPM_UP, ACT_B_BPM_DOWN,
     ACT_XF_LEFT, ACT_XF_RIGHT, ACT_XF_A, ACT_XF_B, ACT_XF_CENTRE,
     ACT_ZOOM_IN, ACT_ZOOM_OUT, ACT_QUANTIZE, ACT_BROWSER,
+    ACT_SMP_1, ACT_SMP_2, ACT_SMP_3, ACT_SMP_4, ACT_SMP_5, ACT_SMP_6, ACT_SMP_7, ACT_SMP_8,
+    ACT_SMP_9, ACT_SMP_10, ACT_SMP_11, ACT_SMP_12, ACT_SMP_13, ACT_SMP_14, ACT_SMP_15, ACT_SMP_16,
+    ACT_SMP_BANK_NEXT, ACT_SMP_BANK_PREV, ACT_SMP_BANK_1, ACT_SMP_BANK_2, ACT_SMP_BANK_3, ACT_SMP_BANK_4,
+    ACT_SMP_STOP_ALL,
+    ACT_BROWSE_UP, ACT_BROWSE_DOWN, ACT_BROWSE_ENTER, ACT_BROWSE_BACK, ACT_LOAD_A, ACT_LOAD_B,
+    ACT_VIEW_SONGS, ACT_VIEW_SAMPLES, ACT_HELPER_TOGGLE, ACT_WINDOW_SWITCH,
+    ACT_CRATE_NEXT, ACT_CRATE_PREV,
     /* continuous: MIDI faders / knobs only */
     ACT_XFADER, ACT_A_VOL, ACT_B_VOL, ACT_A_FX, ACT_B_FX, ACT_A_TEMPO, ACT_B_TEMPO, ACT_CUE_MIX, ACT_CUE_VOL,
     ACT_A_EQ_HI, ACT_A_EQ_MID, ACT_A_EQ_LOW, ACT_B_EQ_HI, ACT_B_EQ_MID, ACT_B_EQ_LOW,
+    ACT_SMP_GAIN,
+    ACT_A_TRIM, ACT_B_TRIM,
+    /* relative CC (64 +- n; BROWSE_SCROLL / CRATE_SCROLL two's complement): the handler gets the signed delta */
+    ACT_A_JOG, ACT_B_JOG, ACT_A_JOG_TOP, ACT_B_JOG_TOP, ACT_A_JOG_SEARCH, ACT_B_JOG_SEARCH,
+    ACT_BROWSE_SCROLL, ACT_CRATE_SCROLL,
     NACT
 };
 typedef struct { uint8_t type, ch, num; } MidiBind;      /* type 0 none, 1 note, 2 CC */
@@ -405,7 +553,12 @@ extern MidiBind g_midi_map[NACT];
 extern float    g_midi_fx[2];                             /* MIDI FX knobs, -1..1 */
 const char *action_name(int act);
 int         action_deck(int act);                         /* 0 A, 1 B, -1 neither */
-int         action_continuous(int act);
+int         action_continuous(int act);                   /* 1 fader / knob, 2 relative wheel */
+const char *mapping_action_key(int act);                  /* its mapping.conf name */
+int         action_hidden(int act);                       /* left out of the mapping menu (still works when mapped) */
+int         mapping_menu_rows(void);                      /* mapping menu: row 0 = restore defaults, then the shown actions */
+int         mapping_menu_act(int row);                    /* row -> action (0 for row 0) */
+int         mapping_menu_row(int act);                    /* action -> row (a hidden one: the row of the next shown one) */
 void        mapping_defaults(void);
 void        mapping_load(const char *data_dir);
 void        mapping_save(void);
@@ -421,6 +574,45 @@ void        mapping_midi_learn(int act);                  /* -1 stops */
 int         mapping_midi_learning(void);
 void        midi_bind_text(const MidiBind *m, char *b, size_t n);
 void        mapping_midi_inject(const uint8_t *b, int n);     /* tests */
+int         mapping_run_action(const char *key, int value);  /* tests: by mapping.conf key, 0 if unknown */
+int         mapping_learn_key(const char *key);               /* tests: MIDI learn by key */
+
+/* ---- controller lights: MIDI output (midiout.c, main thread) -------------- */
+void        midiout_connect(const char *in_name, int first); /* after the input opened: its output port */
+void        midiout_retry(const char *in_name, double now); /* output closed, input open: again every ~2 s */
+int         midiout_known_controller(const char *name);   /* a controller with extras (FLX4): output allowed */
+void        midiout_fail_test(int n);                     /* tests: the next n fake sends fail */
+void        midiout_input_note(int status, int num);      /* input parser: echo a controller's mode-button press */
+void        midiout_fake(const char *name, double now);   /* tests: a fake output that logs */
+void        midiout_disconnect(int lights_off);           /* 1 at quit (all dark), 0 when unplugged */
+void        midiout_enable(int on);                       /* settings: midi_leds */
+void        midiout_frame(double now);                    /* every frame: changed lights, keep-alive, meters */
+const char *midiout_device(void);
+void        midiout_stats(void);                          /* tests: log counters */
+
+/* ---- sampler (sampler.c) ------------------------------------------------ */
+#define SMP_BANKS 4
+#define SMP_SLOTS 16
+extern float g_smp_gain;                                  /* 0..2, mixed into the master */
+extern int   g_smp_bank;                                  /* current bank 0..3 (UI) */
+extern _Atomic int g_smp_loaded;                          /* slots holding a sample */
+void sampler_init(const char *data_dir, int rate);        /* starts the loader thread */
+int  sampler_ready(void);                                 /* loader finished */
+void sampler_close(void);                                 /* after engine_close() */
+void sampler_trigger(int slot);                           /* UI: slot 0..15 of the current bank */
+void sampler_stop_all(void);
+void sampler_bank(int b);
+int  sampler_voices_started(void);
+void sampler_render(float *o, int n);                     /* audio thread: adds into the master */
+const char *sampler_slot_name(int bank, int slot);        /* file name, NULL while empty / loading */
+uint64_t sampler_playing_mask(void);                      /* bit bank*16+slot: sounding now (atomics only) */
+
+/* ---- now-playing feed (nowplaying.c, UI thread) -------------------------- */
+void nowplaying_init(const char *data_dir);
+void nowplaying_poll(double now);                         /* every frame */
+void nowplaying_close(void);
+int  nowplaying_was_played(const char *path);             /* went ON AIR this session */
+int  nowplaying_played_count(void);
 
 /* ---- UI (ui.c) --------------------------------------------------------- */
 typedef struct {
@@ -451,7 +643,7 @@ typedef struct {
 
 /* ---- settings (main.c) -------------------------------------------------- */
 typedef struct {
-    int skin;                     /* 0 classic, 1 neon, 2 daylight, 3 candy, 4 retro, 5 booth */
+    int skin;                     /* 0 classic, 1 neon, 2 daylight, 3 candy, 4 retro, 5 booth, 6 sakura, 7 red wave, 8 midnight, 9 graphite */
     int fps;                      /* 30 / 60 */
     int hpf_hz;
     int headroom_db;              /* 0, -3, -6, -9 */
@@ -467,13 +659,34 @@ typedef struct {
     int hp_auto;                  /* headphones play the master while no deck cue is on */
     int bpm_range;                /* tempo analysis range: 0 AUTO, k = (50 + 10k) .. 2x that BPM */
     char out_dev[256], cue_dev[256];                    /* "" = system default */
+    /* desktop helper window: shown, position / size (helper_w 0 = never placed), always on top */
+    int helper, helper_x, helper_y, helper_w, helper_h, helper_top;
+    /* desktop deck window: position / size of the plain window (win_w 0 = never saved) */
+    int win_x, win_y, win_w, win_h;
+    int brake_ms;                 /* vinyl brake when PLAY stops a playing deck: 0 off, 250, 500, 1000 (default), 2000 */
+    int midi_leds;                /* controller lights (MIDI output), default on */
+    /* helper song list: source ("folders" or "crate:NAME"), sort (0 none, 1 artist, 2 title, 3 bpm,
+     * 4 key, 5 length; desc), crate sidebar shown / width */
+    char helper_source[CRATE_NAME_MAX + 16];
+    int helper_sort, helper_sort_desc, helper_sidebar, helper_sidebar_w;
+    int key_notation;             /* KEYN_CAMELOT (default), KEYN_MUSICAL, KEYN_OPENKEY */
+    int feeds;                    /* Red Wave: send the stream feeds over loopMIDI (feeds.c); per session only:
+                                   * always starts off, never saved (Red Wave and Mixxx must not both feed) */
+    char midi_ignore[256];        /* Red Wave: "name1;name2;..." MIDI ports treated as virtual (plat_midi_set_ignore);
+                                   * settings.conf only, "" = none */
+    char feed_port[4][64];        /* Red Wave: stream feed port names, settings.conf feed_port_bpm / _samplers / _hud /
+                                   * _lights (plat_midi_set_feed_ports); trimmed, "" = the default; restart to change */
 } Settings;
 extern Settings g_set;
-#define NSETTINGS 19
-#define SET_BPM_RANGE 15
-#define SET_MAPPING 16
-#define SET_AUDIO 17
-#define SET_CREDITS 18                 /* sub-pages: g_ui.sub 1 mapping, 2 audio, 3 credits */
+#define NSETTINGS 23
+#define SET_BRAKE 15
+#define SET_LEDS 16
+#define SET_BPM_RANGE 17
+#define SET_KEYNOTE 18
+#define SET_FEEDS 19                   /* Red Wave: Send stream feeds (loopMIDI) */
+#define SET_MAPPING 20
+#define SET_AUDIO 21
+#define SET_CREDITS 22                 /* sub-pages: g_ui.sub 1 mapping, 2 audio, 3 credits */
 const char *settings_name(int i);
 void        settings_value(int i, char *buf, size_t n);
 void        settings_change(int i, int dir);
@@ -492,14 +705,108 @@ extern UiState g_ui;
 extern _Atomic int g_bpm_lo;
 #define NBPMRANGES 9
 int  ui_init(SDL_Renderer *r);
+/* drawing for other windows (helper.c): same fonts and skin colours */
+typedef struct { Uint8 r, g, b, a; } UiCol;
+enum { UC_BG, UC_PANEL, UC_LINE, UC_TEXT, UC_DIM, UC_FAINT, UC_DECK_A, UC_DECK_B, UC_SEL,
+       UC_GOOD, UC_LOOP, UC_CUE, UC_HPF, UC_BAR };
+SDL_Texture *ui_atlas_create(SDL_Renderer *r);           /* the glyph atlas for another renderer */
+void  ui_target_push(SDL_Renderer *r, SDL_Texture *atlas);
+void  ui_target_pop(void);                               /* flushes text, back to the deck window */
+UiCol ui_color(int which);
+void  ui_fill(int x, int y, int w, int h, UiCol c);
+void  ui_frame(int x, int y, int w, int h, UiCol c);
+float ui_text(int bold, int px, float x, float y, UiCol c, const char *s);   /* top-left; returns the advance */
+float ui_text_w(int bold, int px, const char *s);
+void  ui_text_fit(int bold, int px, float x, float y, float maxw, UiCol c, const char *s);
+void  ui_text_flush(void);
+int   ui_skin_gen(void);                                 /* bumps when the skin changes */
 void ui_draw(SDL_Renderer *r);
 void ui_toast(const char *fmt, ...);
 void ui_apply_skin(int skin);
-#define NSKINS 7
+#define NSKINS 10
 extern const char *SKIN_NAMES[NSKINS];
+
+/* ---- browsing the shared selection g_ui.sel (main.c) --------------------- */
+void browse_load(int k);          /* the selected track onto deck k (opens a folder instead) */
+void browse_open(void);           /* the selected folder / up row */
+void browse_back(void);           /* the parent folder (in a crate: back to FOLDERS) */
+/* sources: FOLDERS (index 0) and the crates (1..n) */
+void source_folders(void);        /* back to the folder browsed last */
+void source_crate(int i);         /* a crate as the song list */
+int  source_index(void);          /* 0 FOLDERS, 1 + crate */
+void source_step(int d, int wrap);/* CRATE_SCROLL / CRATE_NEXT / CRATE_PREV */
+void source_poll(double now);     /* every frame: opens the source the crate knob rested on */
+int  source_pending(void);        /* where the crate knob is while it turns (as source_index), -1 */
+void source_reload(void);         /* the open list after its crate changed / was renamed */
+void browse_drop_path(const char *p);   /* a folder / file dropped: browse there (main window rule) */
+
+/* ---- helper window (helper.c, desktop): song list / sampler pads ---------- */
+int    window_clamp(const SDL_Rect *disp, int n, int title_h, int *x, int *y, int *w, int *h);   /* fit a saved window onto one of n displays; 0 none */
+int    helper_open(SDL_Window *main_win);   /* creates it (hidden unless g_set.helper); 0 ok */
+void   helper_close(void);                  /* stores the geometry in g_set */
+int    helper_exists(void);
+int    helper_visible(void);
+void   helper_show(int on);
+void   helper_toggle(void);
+void   helper_focus_switch(void);           /* F3 / WINDOW_SWITCH: focus the other window (shows the helper) */
+void   helper_focus_search(void);           /* Ctrl+F: show + focus the helper, songs view, ready to type */
+int    helper_view(void);                   /* 0 songs, 1 samples */
+void   helper_set_view(int v);
+void   helper_set_top(int on);
+void   helper_step(int delta);              /* move g_ui.sel, following the helper's filter */
+int    helper_hides_sel(void);              /* the helper's search hides the selected row */
+int    helper_event(const SDL_Event *e);    /* 1: the event was the helper's */
+void   helper_frame(double now);            /* every frame: redraws only on change */
+int    helper_settings_changed(void);       /* geometry / visibility changed since the last call */
+void   helper_settings_dirty(void);         /* something in g_set's helper part changed: save at quit */
+void   helper_source_changed(void);         /* the list source changed: search / multi-select start over */
+void   helper_toast(const char *fmt, ...);  /* a message in the helper (the deck window when it is hidden) */
+void   helper_poll(double now);             /* every frame (also in tests): re-sort when BPMs arrive */
+/* tests */
+void   helper_search(const char *s);
+void   helper_sort_by_name(const char *s);  /* "bpm", "bpm-" (descending), "none", ... */
+void   helper_test_drop(int x, int y, const char *const *paths, int n);   /* an Explorer drop at x, y */
+void   helper_resize(int w, int h);
+int    helper_shot(const char *path);
+void   helper_log(void);
+Uint32 helper_window_id(void);
+
+/* ---- musical keys (keys.c) ------------------------------------------------
+ * One number everywhere: Mixxx's ChromaticKey, 1-12 = C Db D Eb E F F# G Ab A Bb B
+ * major, 13-24 = Cm C#m Dm D#m Em Fm F#m Gm G#m Am Bbm Bm, 0 = unknown. */
+enum { KEYN_CAMELOT, KEYN_MUSICAL, KEYN_OPENKEY, NKEYNOTES };
+extern const char *KEYN_NAMES[NKEYNOTES];
+enum { KEYSRC_NONE, KEYSRC_TAG, KEYSRC_MIXXX, KEYSRC_DETECTED };
+int   key_parse(const char *s);                   /* any notation ("F#m", "Gb minor", "8A", "1m") -> 1-24, 0 */
+void  key_text_in(int id, int notation, char *b, size_t n);
+const char *key_text(int id);                     /* in g_set.key_notation (a small rotating buffer), "" for 0 */
+int   key_rank(int id);                           /* Camelot wheel order 0..23 (1A 1B 2A ...), -1 for 0 */
+int   key_transpose(int id, int semis);
+int   key_camelot(int id);                        /* 1..12 */
+int   key_compatible(int a, int b);               /* same key or relative major / minor (same Camelot number) */
+void  keys_import_load(const char *data_dir);     /* <data>/keys_imported.tsv (tools/import_mixxx_keys.py) */
+int   keys_import_get(const char *path);          /* any thread after the load; 0 if none */
+int   keys_import_count(void);
+int   key_resolve(const char *tag_text, const char *path, int detected, int *src);   /* tag > Mixxx > detected */
+/* decks: the track's key, shifted by key_shift and (keylock off) by the tempo */
+int    deck_key(const Deck *d);                   /* track key, 0 unknown */
+double deck_key_semis(const Deck *d);             /* key_shift + 12 log2(1 + tempo) when keylock is off */
+int    deck_key_effective(const Deck *d);         /* 0 unknown */
+void   deck_key_shift(Deck *d, int delta);        /* KEY_UP / KEY_DOWN: +-1 semitone, range +-12 */
+void   deck_key_reset(Deck *d);
+void   deck_sync_reset(Deck *d);                  /* RESET SYNC: sync off, tempo 0, key shift 0 (the track's own BPM and key) */
+int    deck_key_sync(Deck *d);                    /* KEY_SYNC: the shift chosen, or -99 when a key is unknown */
+int    deck_key_matched(const Deck *d);           /* shifted, and in key with the other deck (KEY_SYNC light) */
 
 /* misc */
 double now_seconds(void);
+/* Stream feeds (feeds.c, Red Wave): the loopMIDI streams of the Mixxx scripts that feed these ports; main thread */
+void feeds_enable(int on, double now);   /* the setting: opens / closes the ports, final "nothing on air" */
+int  feeds_on(void);
+void feeds_frame(double now);            /* every frame: beats, samplers, HUD; 100 ms ticks: BPM, on air, lights */
+void feeds_fake(int on, double now);     /* tests: fake ports that log "feedout:" */
+void feeds_fake_missing(const char *port);
+void feeds_stats(void);
 void   od2_log(const char *fmt, ...);
 
 #endif

@@ -1,21 +1,26 @@
 // Windows resources: icon, manifest (UTF-8 paths, DPI aware), version info.
+// Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md). The exe is
+// redwave.exe; the data folder stays %APPDATA%\decks4all for compatibility.
 #include <winver.h>
-1 ICON "../icons/decks4all.ico"
+1 ICON "../icons/redwave.ico"
 1 24 "decks4all.manifest"
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "CompanyName", "Kim Schultz"
-      VALUE "FileDescription", "decks4all"
-      VALUE "FileVersion", "1.0"
-      VALUE "ProductName", "decks4all"
-      VALUE "ProductVersion", "1.0"
-      VALUE "LegalCopyright", "Kim Schultz - kimschultz.com.br"
+      VALUE "CompanyName", "Aika"
+      VALUE "FileDescription", "Red Wave"
+      VALUE "FileVersion", "1.0.1.0 (Red Wave, based on decks4all 1.0)"
+      VALUE "InternalName", "redwave"
+      VALUE "OriginalFilename", "redwave.exe"
+      VALUE "ProductName", "Red Wave"
+      VALUE "ProductVersion", "1.0.1 (Red Wave, based on decks4all 1.0)"
+      VALUE "LegalCopyright", "Kim Schultz - kimschultz.com.br; Red Wave changes (C) 2026 Aika; GPL-3.0-or-later"
+      VALUE "Comments", "A modified version of decks4all by Kim Schultz. Not affiliated with or endorsed by the original author."
     END
   END
   BLOCK "VarFileInfo"

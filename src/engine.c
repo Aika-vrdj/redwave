@@ -1,5 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* The audio engine: two decks, mixer, sync, loops, key lock.
  *
  * engine_render() is the whole signal path. It runs in SDL's audio thread,
@@ -22,6 +23,17 @@ const char *OUT_MODE_NAMES[NOUTMODES] = { "STEREO MASTER", "SPLIT CUE (L master,
 const float *engine_cue_buffer(void) { return g_cue; }
 
 #define SUB 64
+
+/* MIDI jog wheels (DDJ-FLX4: 720 ticks per turn, a record turns at 33 1/3 rpm) */
+#define JOG_SEC_PER_TICK   (60.0 / (720 * (100.0 / 3)))   /* platter: one tick = 2.5 ms of audio, like vinyl */
+#define JOG_FOLLOW_SEC     0.012     /* platter: how fast the playhead catches the wheel */
+#define JOG_INERTIA_SEC    0.015     /* platter speed smoothing (holds and releases glide) */
+#define JOG_MAX_SPEED      8.0       /* platter speed limit, x normal */
+#define JOG_BEND_PER_TPS   0.00025   /* nudge while playing: +10 % at 400 ticks/s (one turn per 1.8 s) */
+#define JOG_BEND_MAX       0.30
+#define JOG_BEND_SEC       0.08      /* nudge smoothing */
+#define JOG_SEARCH_SEC     0.10      /* fast search: seconds per tick */
+#define TRIM_SMOOTH_SEC    0.010
 
 /* ---- helpers ------------------------------------------------------------ */
 
@@ -124,6 +136,13 @@ static void svf_run(Svf *f, float *buf, int n, float target, int rate) {
  * Knob: 0 = kill, 0.5 = 0 dB, 1 = +6 dB. When every band sits at 0 dB for
  * 300 ms the EQ fades (20 ms) back to the untouched input and stops working;
  * touching a knob fades it back in -- no clicks either way, no cost when flat. */
+/* TRIM: centre 0 dB, right +12 dB, left falls to -60 dB and then silence */
+float trim_gain(float k) {
+    if (k <= 0.02f) return 0.f;
+    float db = k >= 0.5f ? (k - 0.5f) / 0.5f * 12.f : (k - 0.5f) / 0.48f * 60.f;
+    return powf(10.f, db / 20.f);
+}
+
 float eq_band_gain(float v) {
     if (v <= 0.002f) return 0.f;
     if (v < 0.5f) { float t = v / 0.5f; return t * t; }          /* kill .. 0 dB */
@@ -282,6 +301,44 @@ static void read_mono_split4(const Track *t, int64_t start, int n, float *out, i
     }
 }
 
+/* Key shift: the same readers at a fractional step (the grain is read
+ * resampled by the pitch factor). Linear for the correlation search, cubic for
+ * the grain itself. */
+static inline float mono_at(const Track *t, int64_t f, int64_t ready) {
+    if (f < 0 || f >= ready) return 0.f;
+    const int16_t *c = t->chunk[f >> CHUNK_SHIFT] + 2 * (f & CHUNK_MASK);
+    return (float)(c[0] + c[1]) * (0.5f / 32768.f);
+}
+static void read_mono_rs(const Track *t, double start, double step, int n, float *out, int split4, int stride) {
+    int64_t ready = atomic_load_explicit(&((Track *)t)->frames_ready, memory_order_acquire);
+    for (int i = 0; i < n; i++) {
+        double p = start + i * step;
+        int64_t ip = (int64_t)floor(p); float fr = (float)(p - ip);
+        float a = mono_at(t, ip, ready), b = mono_at(t, ip + 1, ready);
+        float v = a + (b - a) * fr;
+        if (split4) out[(i & 3) * stride + (i >> 2)] = v; else out[i] = v;
+    }
+}
+static void read_stereo_rs(const Track *t, double start, double step, int n, float *out) {
+    int64_t ready = atomic_load_explicit(&((Track *)t)->frames_ready, memory_order_acquire);
+    const float k = 1.f / 32768.f;
+    for (int i = 0; i < n; i++) {
+        double p = start + i * step;
+        int64_t ip = (int64_t)floor(p); float fr = (float)(p - ip);
+        for (int ch = 0; ch < 2; ch++) {
+            float y[4];
+            for (int j = 0; j < 4; j++) {
+                int64_t f = ip - 1 + j;
+                y[j] = f < 0 || f >= ready ? 0.f : t->chunk[f >> CHUNK_SHIFT][2 * (f & CHUNK_MASK) + ch] * k;
+            }
+            float a = -0.5f * y[0] + 1.5f * y[1] - 1.5f * y[2] + 0.5f * y[3];
+            float b = y[0] - 2.5f * y[1] + 2.f * y[2] - 0.5f * y[3];
+            float c = -0.5f * y[0] + 0.5f * y[2];
+            out[2 * i + ch] = ((a * fr + b) * fr + c) * fr + y[1];
+        }
+    }
+}
+
 /* 128-term dot product: the key-lock search's inner loop. On the R36's
  * Cortex-A35 this is two NEON fused multiply-add chains, 8 floats a step. */
 #if defined(__aarch64__)
@@ -302,12 +359,16 @@ static inline float dot128(const float *restrict a, const float *restrict b) {
 }
 #endif
 
-/* produce WS_HS frames; returns the nominal position the first one maps to */
-static double ws_step(Deck *d, double speed) {
+/* produce WS_HS frames; returns the nominal position the first one maps to.
+ * pitch != 1 (a key shift): every grain is read resampled by pitch (source
+ * frames per output frame) while the grains still advance by speed, so the
+ * pitch moves and the tempo does not. pitch == 1 is the plain key lock. */
+static double ws_step(Deck *d, double speed, double pitch) {
     Wsola *w = &d->ws;
     const Track *t = d->track;
-    int64_t nominal = (int64_t)llround(w->in_pos);
-    int64_t start = nominal;
+    int rs = pitch != 1.0;
+    double nominal = rs ? w->in_pos : (double)llround(w->in_pos);
+    double start = nominal;
 
     if (w->primed) {
         /* Template: what would naturally follow the previous grain. The
@@ -317,8 +378,13 @@ static double ws_step(Deck *d, double speed) {
          * along instead of re-summing it. Same candidates, same winner. */
         enum { CL = WS_HS + 2 * WS_TOL + 1, Q = WS_HS / 4, PL = (CL + 3) / 4 + 4 };
         static float t4[Q], c4[4][PL];
-        read_mono4(t, w->prev_start + WS_HS, Q, t4);
-        read_mono_split4(t, nominal - WS_TOL, CL, &c4[0][0], PL);
+        if (!rs) {
+            read_mono4(t, (int64_t)llround(w->prev_start) + WS_HS, Q, t4);
+            read_mono_split4(t, (int64_t)nominal - WS_TOL, CL, &c4[0][0], PL);
+        } else {
+            read_mono_rs(t, w->prev_start + WS_HS * pitch, 4 * pitch, Q, t4, 0, 0);
+            read_mono_rs(t, nominal - WS_TOL * pitch, pitch, CL, &c4[0][0], 1, PL);
+        }
         for (int ph = 0; ph < 4; ph++)                 /* zero the tails past the span */
             for (int j = (CL - ph + 3) / 4; j < PL; j++) c4[ph][j] = 0.f;
         /* score = xc*|xc| / energy: same order as xc / sqrt(energy), no sqrt */
@@ -340,11 +406,12 @@ static double ws_step(Deck *d, double speed) {
             float s = xc * fabsf(xc) / en;
             if (s > best) { best = s; bd = dlt; }
         }
-        start = nominal + bd;
+        start = nominal + bd * pitch;
     }
     {
         static float gr[WS_N * 2];
-        read_stereo_f(t, start, WS_N, gr);
+        if (!rs) read_stereo_f(t, (int64_t)start, WS_N, gr);
+        else read_stereo_rs(t, start, pitch, WS_N, gr);
         int pr = w->primed;
         for (int k = 0; k < WS_HS; k++) {
             float wa = g_win[k], wb = g_win[WS_HS + k];
@@ -354,8 +421,11 @@ static double ws_step(Deck *d, double speed) {
             w->tail[2 * k + 1] = gr[2 * (WS_HS + k) + 1] * wb;
         }
     }
-    if (!w->primed) {                          /* first grain: no overlap partner */
-        for (int k = 0; k < WS_HS; k++) { w->out[2 * k] /= g_win[k] > 0.05f ? g_win[k] : 1; w->out[2 * k + 1] /= g_win[k] > 0.05f ? g_win[k] : 1; }
+    if (!w->primed) {                          /* first grain: no overlap partner, use it as it is */
+        static float g0[WS_HS * 2];
+        if (!rs) read_stereo_f(t, (int64_t)start, WS_HS, g0);
+        else read_stereo_rs(t, start, pitch, WS_HS, g0);
+        memcpy(w->out, g0, sizeof g0);
     }
     w->prev_start = start;
     w->primed = 1;
@@ -376,7 +446,10 @@ static double ws_step(Deck *d, double speed) {
 static void deck_render(Deck *d, float *o, int n) {
     memset(o, 0, sizeof(float) * 2 * n);
     Track *t = d->track;
-    if (!t || atomic_load_explicit(&t->frames_ready, memory_order_acquire) == 0) return;
+    if (!t || atomic_load_explicit(&t->frames_ready, memory_order_acquire) == 0) {
+        atomic_store_explicit(&d->mj_ticks, 0, memory_order_relaxed);   /* nothing to turn yet: drop wheel ticks */
+        return;
+    }
     int64_t total = total_frames(t);
     int done = atomic_load_explicit(&t->decode_state, memory_order_acquire) == 1;
 
@@ -385,15 +458,45 @@ static void deck_render(Deck *d, float *o, int n) {
     int req = atomic_load_explicit(&d->spin_req, memory_order_relaxed);
     if (req != d->spin_seen) {
         d->spin_seen = req;
-        if (d->playing) { d->spin = 1; d->spin_t = 0; d->spin_v0 = d->cur_speed > 0 ? (float)d->cur_speed : 1.f; }
+        if (d->playing) {
+            if (d->brake) d->brake_cut = 1;               /* from the brake's fade: ramp up from its gain */
+            d->spin = 1; d->spin_t = 0; d->spin_v0 = d->cur_speed > 0 ? (float)d->cur_speed : 1.f;
+        }
     }
     if (d->spin && !d->playing) d->spin = 0;              /* PLAY pressed during the spin */
+    if (d->brake && (!d->playing || d->spin)) d->brake = 0;   /* CUE, load, track end, backspin: no brake */
+    float brake_tail = -1.f;                              /* gain the brake had reached when the jog took over */
+    float cut_g = -1.f;                                   /* PLAY cancelled a brake: ramp from its gain to 1 */
+    if (d->brake_cut) { d->brake_cut = 0; if (d->playing && !d->brake) cut_g = d->brake_gain; }   /* PLAY or backspin out of a brake */
+    if (d->brake && d->mj_touch) { d->brake = 0; brake_tail = d->brake_gain; }   /* the platter touched: the jog takes over */
+
+    /* MIDI jog: touched platter, or a paused deck being turned = platter mode
+     * (the playhead follows the wheel); a playing deck turned = nudge */
+    int ticks = atomic_exchange_explicit(&d->mj_ticks, 0, memory_order_acq_rel);
+    double sec = (double)n / g_eng.rate;
+    if (d->spin) ticks = 0, d->mj_follow = 0;
+    else if (d->mj_touch || (!d->playing && (ticks || d->mj_follow))) {
+        if (!d->mj_follow) {
+            d->mj_follow = 1; d->mj_target = d->pos;
+            d->mj_speed = d->playing ? d->cur_speed : 0;
+            d->mj_gain = !d->playing ? 0.f : brake_tail >= 0 ? brake_tail : 1.f;   /* no level blip out of the brake's fade */
+        }
+        d->mj_target += ticks * JOG_SEC_PER_TICK * t->rate;
+        if (d->mj_target < 0) d->mj_target = 0;
+        if (d->mj_target > total - 1) d->mj_target = (double)(total - 1);
+        ticks = 0;
+    }
+    if (d->playing && !d->mj_follow) d->mj_vel += (ticks / sec - d->mj_vel) * (1.f - expf(-(float)(sec / JOG_BEND_SEC)));
+    else d->mj_vel = 0;
 
     float j = d->jog, aj = fabsf(j);
-    int scrub = !d->playing && aj > 0.10f;
-    if (!d->playing && !scrub) { d->ws_active = 0; d->cur_speed = 0; return; }
+    int scrub = !d->playing && aj > 0.10f && !d->mj_follow;
+    if (!d->playing && !scrub && !d->mj_follow) { d->ws_active = 0; d->cur_speed = 0; d->ks_path = 0; return; }
 
-    double speed; float gain = 1.f;
+    int was_ws = d->ws_active;                        /* the previous block came out of WSOLA (key lock / key shift) */
+    double speed, sstep = 0; float gain = 1.f, fgain = -1.f;   /* fgain: platter gain, ramped per sample below */
+    float bg0 = -1.f, bg1 = 1.f;                      /* brake: output gain at the block's start / end */
+    int was_follow = d->mj_was;
     if (d->spin) {
         const float T = 1.4f, A = 0.06f, V = 3.0f;
         float t = d->spin_t;
@@ -406,20 +509,79 @@ static void deck_render(Deck *d, float *o, int n) {
             atomic_fetch_add(&d->jumps, 1);
             return;
         }
+    } else if (d->brake) {
+        /* a turntable powering off: speed v0 * (1 - u)^1.3, a little quicker
+         * than linear at first; resampled, so the pitch falls with it. The last
+         * 15 % fades out, so the frozen waveform never ends in a click. */
+        const float P = 1.3f;
+        float u0 = d->brake_t / d->brake_len;
+        d->brake_t += (float)n / g_eng.rate;
+        float u1 = d->brake_t / d->brake_len;
+        if (u0 >= 1.f) {
+            d->brake = 0; d->playing = 0; d->cue_preview = 0; d->ws_active = 0; d->cur_speed = 0; d->mj_vel = 0;
+            atomic_fetch_add(&d->jumps, 1);
+            return;
+        }
+        if (u1 > 1.f) u1 = 1.f;
+        double s0 = d->brake_v0 * pow(1.0 - u0, P), s1 = d->brake_v0 * pow(1.0 - u1, P);
+        speed = s0; sstep = (s1 - s0) / n;
+        bg0 = (1.f - u0) / 0.15f; if (bg0 > 1) bg0 = 1;
+        bg1 = (1.f - u1) / 0.15f; if (bg1 > 1) bg1 = 1;
+        d->brake_gain = bg1;
+    } else if (d->mj_follow) {
+        double play = (1 + d->tempo) * d->pll, err = d->mj_target - d->pos, want;
+        if (d->mj_touch || !d->playing) {
+            want = err / (JOG_FOLLOW_SEC * g_eng.rate);
+            if (want > JOG_MAX_SPEED) want = JOG_MAX_SPEED; if (want < -JOG_MAX_SPEED) want = -JOG_MAX_SPEED;
+        } else want = play;                               /* released on a playing deck: spin back up */
+        d->mj_speed += (want - d->mj_speed) * (1.0 - exp(-sec / JOG_INERTIA_SEC));
+        if (!d->mj_touch && !d->playing && fabs(err) < 0.5 && fabs(d->mj_speed) < 0.01) {
+            d->mj_follow = 0; d->ws_active = 0; d->cur_speed = 0; return;   /* caught up: paused and silent */
+        }
+        if (!d->mj_touch && d->playing && fabs(d->mj_speed - play) < 0.02) d->mj_follow = 0;   /* back to normal */
+        speed = d->mj_speed;
+        float as = (float)fabs(speed);
+        fgain = (as < 0.05f ? as / 0.05f : 1.f) / (1.f + as / 6.f);  /* a still platter is silent, not a DC step */
     } else if (scrub) {
         float m = (aj - 0.10f) / 0.90f;
         speed = copysign(0.12 + 2.0 * m * m + 14.0 * m * m * m * m, j);
         gain = 1.f / (1.f + (float)fabs(speed) / 3.f);
     } else {
         double bend = aj > 0.06f ? 1 + copysign(pow((aj - 0.06) / 0.94, 1.6), j) * 0.10 : 1;
-        speed = (1 + d->tempo) * bend * d->pll;
+        double jb = d->mj_vel * JOG_BEND_PER_TPS;
+        if (jb > JOG_BEND_MAX) jb = JOG_BEND_MAX; if (jb < -JOG_BEND_MAX) jb = -JOG_BEND_MAX;
+        speed = (1 + d->tempo) * bend * d->pll * (1 + jb);
     }
     d->cur_speed = speed;
 
-    if (d->keylock && !scrub && !d->spin) {
+    /* Key shift: WSOLA with the grains read faster / slower by 2^(shift/12).
+     * Key lock on: only the shift moves the pitch. Key lock off: the pitch
+     * follows the tempo as on vinyl and the shift adds to it (as in Mixxx), so
+     * a shift never changes the tempo and the KEY LOCK button keeps its meaning.
+     * Going in is seamless (the first grain is read from the same place at the
+     * same rate as the resampler did), coming back out would not be: so with
+     * key lock off, once shifted, the deck stays on WSOLA (pitch = speed is
+     * plain resampling there) until it stops or something bypasses WSOLA. */
+    int ks = d->key_shift;
+    int ks_path = 0;
+    if ((d->keylock || ks || d->ks_path) && !scrub && !d->spin && !d->brake && !d->mj_follow) {   /* the brake drops the pitch */
+        double pitch = ks ? exp2(ks / 12.0) : 1.0;
+        if (!d->keylock) { pitch *= speed; ks_path = 1; }
+        if (!d->keylock && fabs(speed) < 0.01) {
+            /* key lock off and the deck (almost) standing still (tempo -100 %):
+             * a record that does not turn makes no sound. WSOLA would keep
+             * repeating one grain at the 0.25 pitch floor. Silence; the step
+             * down fades through mj_dc, and coming back fades in (declick) */
+            d->ws_active = 0; d->ks_still = 1;
+            d->pos += speed * n;
+            if (d->pos < 0) d->pos = 0;
+            goto ws_done;
+        }
+        if (pitch < 0.25) pitch = 0.25;
+        if (d->ks_still) { d->ks_still = 0; d->declick = 0; }   /* moving again after a standstill: fade in */
         if (!d->ws_active) { ws_reset(&d->ws, d->pos); d->ws_active = 1; }
         for (int i = 0; i < n; i++) {
-            if (d->ws.out_read >= d->ws.out_avail) ws_step(d, speed);
+            if (d->ws.out_read >= d->ws.out_avail) ws_step(d, speed, pitch);
             o[2 * i]     = d->ws.out[2 * d->ws.out_read];
             o[2 * i + 1] = d->ws.out[2 * d->ws.out_read + 1];
             d->ws.out_read++;
@@ -429,6 +591,7 @@ static void deck_render(Deck *d, float *o, int n) {
         d->pos = d->ws.in_pos - (d->ws.out_avail - d->ws.out_read) * speed;
         if (d->pos < 0) d->pos = 0;
         if (done && d->ws.in_pos >= total) { d->playing = 0; d->cue_preview = 0; d->pos = (double)total; d->ws_active = 0; d->cur_speed = 0; atomic_fetch_add(&d->jumps, 1); }
+    ws_done:;
     } else {
         d->ws_active = 0;
         int64_t ready = atomic_load_explicit(&t->frames_ready, memory_order_acquire);
@@ -458,8 +621,13 @@ static void deck_render(Deck *d, float *o, int n) {
             }
         advance:
             d->pos += speed;
+            speed += sstep;
             if (d->loop_on && speed > 0 && d->pos >= d->loop_end) { d->pos -= d->loop_end - d->loop_start; atomic_fetch_add(&d->jumps, 1); }
-            if (d->pos < 0) { d->pos = 0; d->cur_speed = 0; break; }
+            if (d->pos < 0) {
+                d->pos = 0;
+                if (d->mj_follow) { d->mj_speed = 0; continue; }   /* platter: rest against the start */
+                d->cur_speed = 0; break;
+            }
             if (done && d->pos >= total) {
                 d->pos = (double)total; d->playing = 0; d->cue_preview = 0; d->cur_speed = 0;
                 atomic_fetch_add(&d->jumps, 1);
@@ -467,6 +635,35 @@ static void deck_render(Deck *d, float *o, int n) {
             }
         }
     }
+    if (cut_g >= 0 && cut_g < 1.f) {                      /* out of a cancelled brake's fade: 96 samples, like the de-click */
+        for (int i = 0; i < n && i < 96; i++) { float g = cut_g + (1.f - cut_g) * (i + 1) / 96.f; o[2 * i] *= g; o[2 * i + 1] *= g; }
+    }
+    if (bg0 >= 0) {                                       /* brake fade, ramped per sample */
+        float gs = (bg1 - bg0) / n;
+        for (int i = 0; i < n; i++) { float g = bg0 + gs * (i + 1); o[2 * i] *= g; o[2 * i + 1] *= g; }
+    }
+    /* platter: gain ramped per sample, so slowing down / holding never steps */
+    if (fgain >= 0) {
+        float g0 = d->mj_gain, gs = (fgain - g0) / n;
+        for (int i = 0; i < n; i++) { float g = g0 + gs * (i + 1); o[2 * i] *= g; o[2 * i + 1] *= g; }
+        d->mj_gain = fgain;
+    }
+    /* switching between the platter and normal play (key lock) can't line up
+     * sample for sample: carry the step over as a fading offset (~2 ms); the same when PLAY cancels a brake */
+    /* the same when a backspin, brake or standstill takes a deck out of WSOLA
+     * (a shifted key: the resampler's first sample is not where the grain was) */
+    int ws_left = was_ws && !d->ws_active;
+    if (was_follow != (fgain >= 0) || cut_g >= 0 || ws_left) for (int ch = 0; ch < 2; ch++) d->mj_dc[ch] += d->mj_last[ch] - o[ch];
+    d->mj_was = fgain >= 0;
+    d->ks_path = ks_path;
+    if (fabsf(d->mj_dc[0]) > 1e-6f || fabsf(d->mj_dc[1]) > 1e-6f) {
+        float k = expf(-1.f / (0.002f * g_eng.rate));
+        for (int i = 0; i < n; i++) {
+            o[2 * i] += d->mj_dc[0]; o[2 * i + 1] += d->mj_dc[1];
+            d->mj_dc[0] *= k; d->mj_dc[1] *= k;
+        }
+    }
+    d->mj_last[0] = o[2 * (n - 1)]; d->mj_last[1] = o[2 * (n - 1) + 1];
     /* de-click after jumps */
     if (d->declick < 1.f) {
         for (int i = 0; i < n; i++) {
@@ -491,7 +688,7 @@ static void sync_update(Deck *d, Deck *lead) {
     if (tempo > d->range) tempo = d->range;
     if (tempo < -d->range) tempo = -d->range;
     d->tempo = tempo;
-    if (mult != 1 || !d->playing || !lead->playing || d->loop_on || d->spin || lead->spin) return;
+    if (mult != 1 || !d->playing || !lead->playing || d->loop_on || d->spin || lead->spin || d->brake || lead->brake) return;
     double e = deck_beat_phase(lead) - deck_beat_phase(d);
     e -= floor(e + 0.5);                                  /* -0.5 .. 0.5 beats */
     d->phase_err = (float)e;
@@ -544,6 +741,7 @@ void engine_render(float *out, int frames) {
      * D-pad steps and fast cuts glide instead of stepping */
     float sa = 1.f - expf(-(float)SUB / (0.012f * g_eng.rate));
     float pa, pb; xfade_gains(g_eng.xcurve, g_eng.xf_s, &pa, &pb);
+    float st_trim = 1.f - expf(-(float)SUB / (TRIM_SMOOTH_SEC * g_eng.rate));
     for (int off = 0; off < frames; off += SUB) {
         int n = frames - off < SUB ? frames - off : SUB;
         g_eng.xf_s += (g_eng.xfade - g_eng.xf_s) * sa;
@@ -572,6 +770,14 @@ void engine_render(float *out, int frames) {
                 if (d->playing) d->play_wait = 0;
                 deck_render(d, db, n);
             }
+            /* TRIM: first in the channel, so EQ, FX, the cue tap and the meter all follow it */
+            float tg0 = d->trim_g, tt = trim_gain(d->trim), tg1 = tg0 + (tt - tg0) * st_trim;
+            if (fabsf(tt - tg1) < 1e-4f) tg1 = tt;
+            if (tg0 != 1.f || tg1 != 1.f) {                 /* exactly 0 dB: untouched */
+                float ts = (tg1 - tg0) / n;
+                for (int i = 0; i < n; i++) { float g = tg0 + ts * (i + 1); db[2 * i] *= g; db[2 * i + 1] *= g; }
+            }
+            d->trim_g = tg1;
             eq_run(d, db, n, g_eng.rate);                  /* deck -> EQ -> FX -> cue / fader */
             double bpm = deck_bpm(d);
             fx_process(&d->fx[0], g_eng.fx_type[k][0], d->fx_amt[0], db, n, bpm, ph0, g_eng.rate);
@@ -632,6 +838,7 @@ void engine_render(float *out, int frames) {
                 g_eng.ed_pos += 1;
             }
         }
+        sampler_render(o, n);                           /* one-shot samples: master only, not the cue bus */
         /* soft clip the master above -2 dBFS */
         float mpk = 0;
         for (int i = 0; i < n * 2; i++) {
@@ -892,7 +1099,7 @@ int engine_open(int want_rate, int block, int offline) {
     for (int i = 0; i < WS_N; i++) g_win[i] = 0.5f - 0.5f * cosf(2 * (float)M_PI * i / WS_N);
     for (int k = 0; k < 2; k++) {
         Deck *d = &g_eng.deck[k];
-        d->id = k; d->volume = 1.f; d->range = 0.16; d->loop_beats = 4; d->keylock = 1;
+        d->id = k; d->volume = 1.f; d->trim = 0.5f; d->trim_g = 1.f; d->range = 0.16; d->loop_beats = 4; d->keylock = 1;
         for (int b = 0; b < 3; b++) { d->eq[b] = 0.5f; d->eq_g[b] = 1.f; }
         d->pll = 1; d->declick = 1.f;
     }
@@ -938,6 +1145,7 @@ void engine_close(void) {
 static void jump_to(Deck *d, double pos) {
     atomic_fetch_add(&d->jumps, 1);
     d->pos = pos < 0 ? 0 : pos;
+    d->mj_target = d->pos;                       /* a platter being turned continues from here */
     d->ws_active = 0;
     d->declick = 0;
 }
@@ -946,21 +1154,41 @@ void deck_load(Deck *d, Track *t) {
     engine_lock();
     Track *old = d->track;
     d->track = t;
-    d->pos = 0; d->cue = 0; d->playing = 0; d->cue_preview = 0;
+    d->load_seq++;
+    d->pos = 0; d->cue = 0; d->playing = 0; d->cue_preview = 0; d->hc_preview = 0; d->brake = 0;
     d->loop_on = 0; d->ws_active = 0; d->pll = 1; d->declick = 0; d->play_wait = 0;
+    atomic_store(&d->mj_ticks, 0);                    /* jog state belongs to the old track */
+    d->mj_follow = 0; d->mj_target = 0; d->mj_speed = 0; d->mj_vel = 0; d->mj_was = 0;
+    d->mj_dc[0] = d->mj_dc[1] = 0; d->mj_last[0] = d->mj_last[1] = 0;
+    d->brake_cut = 0;
+    d->key_shift = 0; d->ks_path = 0; d->ks_still = 0;               /* a new track starts in its own key */
     engine_unlock();
     track_release(old);
+}
+
+/* under engine_lock(): the audio thread runs the ramp and pauses the deck at the end */
+static void brake_start(Deck *d, int ms) {
+    double v = d->cur_speed > 0.01 ? d->cur_speed : (1 + d->tempo) * d->pll;
+    d->brake = 1; d->brake_t = 0; d->brake_len = ms / 1000.f; d->brake_v0 = v; d->brake_gain = 1.f;
+}
+void deck_brake(Deck *d) {
+    engine_lock();
+    if (d->playing && !d->cue_preview && !d->brake && !d->spin && !d->mj_follow) brake_start(d, g_eng.brake_ms > 0 ? g_eng.brake_ms : 1000);
+    engine_unlock();
 }
 
 void deck_play(Deck *d) {
     if (!deck_ready(d)) { msg("DECK %c: load a track first", 'A' + d->id); return; }
     engine_lock();
-    if (d->cue_preview) d->cue_preview = 0;            /* CUE held + PLAY: keep going */
+    if (d->brake && !d->playing) d->brake = 0;          /* stale: stopped some other way */
+    if (d->cue_preview) { d->cue_preview = 0; d->hc_preview = 0; }   /* CUE (or a hot cue pad) held + PLAY: keep going */
     else if (d->play_wait) d->play_wait = 0;            /* armed: pressing again cancels */
+    else if (d->brake) { d->brake = 0; d->brake_cut = 1; }   /* braking: back to full speed at once, joined on smoothly */
+    else if (d->playing && g_eng.brake_ms > 0 && !d->spin && !d->mj_follow) brake_start(d, g_eng.brake_ms);
     else {
         if (!d->playing && d->track->total_frames > 0 && d->pos >= d->track->total_frames - 1) jump_to(d, d->cue);
         const Deck *lead = &g_eng.deck[!d->id];
-        if (!d->playing && g_eng.play_quant && d->sync && lead->playing && analysed(d->track) && analysed(lead->track)) {
+        if (!d->playing && g_eng.play_quant && d->sync && lead->playing && !lead->brake && analysed(d->track) && analysed(lead->track)) {
             d->play_wait = 1;                           /* starts on the lead's matching beat */
         } else {
             d->playing = !d->playing;
@@ -975,7 +1203,7 @@ void deck_play(Deck *d) {
  * deck's (both run at the same effective tempo under SYNC), or -1 when the
  * conditions are gone and the deck should simply start now. */
 static double quant_start_frames(const Deck *d, const Deck *lead, double ph_d, double ph_l) {
-    if (!d->sync || !lead->playing || !analysed(d->track) || !analysed(lead->track)) return -1;
+    if (!d->sync || !lead->playing || lead->brake || !analysed(d->track) || !analysed(lead->track)) return -1;
     double lead_bpm = lead->track->bpm * (1 + lead->tempo);
     double r = lead_bpm / d->track->bpm;
     if (fabs(r * 2 - 1) < fabs(r - 1) || fabs(r / 2 - 1) < fabs(r - 1)) return -1;   /* half / double: no phase lock */
@@ -991,7 +1219,7 @@ void deck_cue_down(Deck *d) {
     engine_lock();
     d->play_wait = 0;
     if (d->playing && !d->cue_preview) {               /* back-cue */
-        d->playing = 0;
+        d->playing = 0; d->brake = 0;
         jump_to(d, d->cue);
     } else if (!d->playing) {
         if (fabs(d->pos - d->cue) > d->track->rate * 0.004) {
@@ -999,14 +1227,14 @@ void deck_cue_down(Deck *d) {
             msg("DECK %c: CUE set", 'A' + d->id);
         }
         jump_to(d, d->cue);
-        d->playing = 1; d->cue_preview = 1;
+        d->playing = 1; d->cue_preview = 1; d->hc_preview = 0;
     }
     engine_unlock();
 }
 
 void deck_cue_up(Deck *d) {
     engine_lock();
-    if (d->cue_preview) { d->playing = 0; d->cue_preview = 0; jump_to(d, d->cue); }
+    if (d->cue_preview && !d->hc_preview) { d->playing = 0; d->cue_preview = 0; jump_to(d, d->cue); }   /* a hot cue pad's preview ends with its pad */
     engine_unlock();
 }
 
@@ -1087,6 +1315,25 @@ void deck_tempo_reset(Deck *d) {
     msg("DECK %c: TEMPO 0", 'A' + d->id);
 }
 
+/* BPM_UP / BPM_DOWN: the effective BPM (track BPM x (1 + tempo)) moves by
+ * exactly 1.0, clamped to the pitch range. A synced follower has its tempo
+ * rewritten by sync_update() every block, so -- like a tempo fader move on a
+ * follower (deck_tempo_nudge) -- its SYNC goes off first and the step starts
+ * from the tempo it was following at. A leader just moves; its follower follows. */
+void deck_bpm_step(Deck *d, int dir) {
+    if (!deck_has_grid(d)) { msg("DECK %c: no BPM yet", 'A' + d->id); return; }
+    double bpm = d->track->bpm;
+    engine_lock();
+    int unsynced = d->sync;
+    if (unsynced) { d->sync = 0; d->pll = 1; }
+    double t = (bpm * (1 + d->tempo) + (dir > 0 ? 1.0 : -1.0)) / bpm - 1;
+    int clamped = t > d->range + 1e-12 || t < -d->range - 1e-12;
+    if (t > d->range) t = d->range; if (t < -d->range) t = -d->range;
+    d->tempo = t;
+    engine_unlock();
+    msg("DECK %c: %.2f BPM%s%s", 'A' + d->id, bpm * (1 + t), clamped ? " (range limit)" : "", unsynced ? " -- SYNC off" : "");
+}
+
 void deck_beat_jump(Deck *d, int beats) {
     if (!deck_has_grid(d)) { msg("DECK %c: no beat grid yet", 'A' + d->id); return; }
     engine_lock();
@@ -1099,6 +1346,59 @@ void deck_beat_jump(Deck *d, int beats) {
     jump_to(d, np);
     engine_unlock();
     msg("DECK %c: JUMP %+d", 'A' + d->id, beats);
+}
+
+/* hot cues (CDJ style): an empty one is set at the playhead (on the beat with
+ * quantize), a set one jumps there and keeps the play state */
+void deck_hotcue(Deck *d, int i) {
+    if (i < 0 || i > 7 || !deck_ready(d)) return;
+    Track *t = d->track;
+    double len = deck_length(d);
+    if (t->hotcue[i] < 0) {
+        t->hotcue[i] = snap_beat(d, d->pos) / t->rate;
+        cues_save(t);
+        msg("DECK %c: HOT CUE %d set", 'A' + d->id, i + 1);
+        return;
+    }
+    engine_lock();
+    d->play_wait = 0;
+    d->brake = 0;                                       /* slam back in: plays on from the hot cue at full speed */
+    jump_to(d, (t->hotcue[i] < len ? t->hotcue[i] : len) * t->rate);   /* (jump_to fades in) */
+    if (!d->playing || d->cue_preview) {               /* stopped (or already previewing): play while the pad is held, as CUE does */
+        d->playing = 1; d->cue_preview = 1; d->hc_preview = i + 1;
+    }
+    engine_unlock();
+}
+
+/* The pad of a hot cue preview let go: stop back on that hot cue, exactly as
+ * CUE's release does (no vinyl brake). PLAY pressed meanwhile cleared
+ * cue_preview, so the deck plays on (CDJ style); another pad or CUE having
+ * taken the preview over leaves it alone. */
+void deck_hotcue_up(Deck *d, int i) {
+    engine_lock();
+    if (d->cue_preview && d->hc_preview == i + 1 && d->track) {
+        double len = deck_length(d), c = d->track->hotcue[i];
+        d->playing = 0; d->cue_preview = 0;
+        if (c >= 0) jump_to(d, (c < len ? c : len) * d->track->rate);
+        else jump_to(d, d->cue);                        /* the pad was deleted mid-preview: the main cue, as CUE's release */
+    }
+    if (d->hc_preview == i + 1) d->hc_preview = 0;
+    engine_unlock();
+}
+
+void deck_hotcue_delete(Deck *d, int i) {
+    if (i < 0 || i > 7 || !d->track || d->track->hotcue[i] < 0) return;
+    d->track->hotcue[i] = -1;
+    cues_save(d->track);
+    msg("DECK %c: HOT CUE %d deleted", 'A' + d->id, i + 1);
+}
+
+void deck_jog_ticks(Deck *d, int ticks) { atomic_fetch_add_explicit(&d->mj_ticks, ticks, memory_order_release); }
+void deck_jog_touch(Deck *d, int on) { d->mj_touch = on; }
+void deck_jog_search(Deck *d, int ticks) {
+    if (!deck_ready(d)) return;
+    double s = d->pos / d->track->rate + ticks * JOG_SEARCH_SEC, len = deck_length(d);
+    deck_seek_seconds(d, s < 0 ? 0 : s > len ? len : s);
 }
 
 void deck_seek_seconds(Deck *d, double s) {

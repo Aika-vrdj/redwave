@@ -1,5 +1,7 @@
-decks4all 1.0 -- Linux x86_64
+Red Wave 1.0.1 (a modified decks4all 1.0) -- Linux x86_64
 by Kim Schultz  ·  @kimschultz.jpg  ·  kimschultz.com.br
+Modified for Red Wave by Aika, 2026. Not affiliated with or endorsed by the
+original author.
 
 RUN
   ./decks4all.sh                     plays music from ~/Music
@@ -28,9 +30,9 @@ CONTROLS
   Full list: CONTROLS.md
 
 BUGS & IDEAS
-  Found a bug, or have an idea? I'd love to hear it: send me a message on
-  Instagram, @kimschultz.jpg, with what you were doing and the log.txt from
-  the folder below. Thank you!
+  Found a bug, or have an idea? Please open an issue on the Red Wave GitHub
+  repo, with what you were doing and the log.txt from the folder below.
+  Thank you!
 
 FILES
   Settings, mapping, analysis cache and log.txt:

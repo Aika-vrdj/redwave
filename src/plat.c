@@ -1,5 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Platform layer: everything that differs between Linux handhelds, Linux
  * desktops, Windows and macOS lives here, so the rest of the code is plain C
  * plus SDL2.
@@ -12,6 +13,13 @@
  *                    Windows WinMM (midiIn*), bytes queued from its callback
  *                    macOS   CoreMIDI, every source connected to one port
  *
+ *   MIDI output    plat_midi_out_open / plat_midi_send / plat_midi_send_sysex /
+ *                  plat_midi_out_close (controller lights; main thread only)
+ *                    Windows WinMM (midiOut*), the port named like the input
+ *                    Linux   the same raw-MIDI file, when it opens read / write
+ *                    macOS   not yet (stubs)
+ *                  Never opens a port in test mode (OD2_TEST): tests use a
+ *                  fake output in midiout.c instead.
  * MIDI backends only deliver raw MIDI bytes; parsing, learning and actions
  * are in mapping.c. To add a platform, implement the four plat_midi_*
  * functions (or leave the stubs at the bottom: the app then simply has no
@@ -31,6 +39,7 @@
 #  include <windows.h>
 #  include <mmsystem.h>
 #  include <direct.h>
+#  include <io.h>
 #elif defined(__APPLE__)
 #  if !defined(OD2_NO_MIDI)
 #    include <CoreMIDI/CoreMIDI.h>
@@ -70,6 +79,25 @@ int plat_replace_file(const char *tmp, const char *dst) {
 #else
     if (rename(tmp, dst) == 0) return 0;
     unlink(tmp); return -1;
+#endif
+}
+
+int plat_sync_file(FILE *f) {
+    if (fflush(f) != 0) return -1;
+#if defined(_WIN32)
+    return _commit(_fileno(f));
+#else
+    return fsync(fileno(f));
+#endif
+}
+
+int plat_is_link(const char *path) {
+#if defined(_WIN32)
+    DWORD a = GetFileAttributesA(path);               /* the manifest makes the A calls UTF-8 */
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
 #endif
 }
 
@@ -161,37 +189,217 @@ static int wants(const char *name) {                  /* OD2_MIDI_DEV: part of a
 }
 #endif
 
+/* ---- MIDI: which ports may be opened (all backends) -------------------------------
+ * Virtual / loop-back ports (loopMIDI, Mixxx's own ports, ALSA "MIDI Through",
+ * "Virtual ...", the GS Wavetable synth) are never picked on their own: lights
+ * sent to a loop-back port come straight back in as button presses. They open
+ * only when OD2_MIDI_DEV names them, and then as an input only. An output opens
+ * only when OD2_MIDI_DEV is set, or for a controller midiout.c knows (FLX4).
+ * Ports named in the midi_ignore setting count as virtual too.
+ * filter: the OD2_MIDI_DEV value (NULL / "" = none). No I/O: the tests call it. */
+static int has_ci(const char *s, const char *w) {
+    size_t n = strlen(w);
+    for (; *s; s++) {
+        size_t i = 0;
+        while (i < n && s[i] && (s[i] | 32) == (w[i] | 32)) i++;
+        if (i == n) return 1;
+    }
+    return 0;
+}
+/* Red Wave: midi_ignore in settings.conf ("name1;name2;..."): the user's own
+ * virtual ports, which can have any name. A port whose name contains one of
+ * them (case-insensitive) counts as virtual. Set once by settings_load(). */
+#define MIDI_IGNORE_MAX 16
+static char g_ignore[MIDI_IGNORE_MAX][64];
+static int  g_nignore;
+void plat_midi_set_ignore(const char *list) {
+    g_nignore = 0;
+    for (const char *p = list ? list : ""; *p && g_nignore < MIDI_IGNORE_MAX; ) {
+        size_t n = strcspn(p, ";");
+        const char *a = p, *b = p + n;
+        while (a < b && (*a == ' ' || *a == '\t')) a++;
+        while (b > a && (b[-1] == ' ' || b[-1] == '\t')) b--;
+        if (b > a) {
+            size_t k = (size_t)(b - a) < sizeof g_ignore[0] ? (size_t)(b - a) : sizeof g_ignore[0] - 1;
+            memcpy(g_ignore[g_nignore], a, k); g_ignore[g_nignore][k] = 0; g_nignore++;
+        }
+        p += n; if (*p) p++;
+    }
+}
+int plat_midi_port_virtual(const char *name) {
+    /* loop-back drivers and apps (Mixxx's own ports too), and the four configured
+     * feed ports: never auto-picked, never a light output */
+    static const char *V[] = { "loopMIDI", "Mixxx", "MIDI Through", "Virtual", "Wavetable", "VirMIDI" };
+    for (size_t i = 0; i < sizeof V / sizeof V[0]; i++) if (has_ci(name, V[i])) return 1;
+    for (int i = 0; i < g_nignore; i++) if (has_ci(name, g_ignore[i])) return 1;   /* midi_ignore */
+    return plat_midi_port_feed(name);
+}
+/* Red Wave: the stream feed port names, settings.conf feed_port_bpm / _samplers /
+ * _hud / _lights (bounded, trimmed; empty = the default). Set once by settings_load()
+ * before the first MIDI poll and only read on the main thread afterwards. */
+const char *const PLAT_FEED_DEFAULT[PLAT_FEEDS] = { "RedWave BPM", "RedWave Samplers", "RedWave HUD", "RedWave Lights" };
+static char g_feed_name[PLAT_FEEDS][PLAT_FEED_NAME_MAX] = { "RedWave BPM", "RedWave Samplers", "RedWave HUD", "RedWave Lights" };
+void plat_midi_set_feed_ports(const char *const names[PLAT_FEEDS]) {
+    for (int s = 0; s < PLAT_FEEDS; s++) {
+        const char *a = names && names[s] ? names[s] : "", *b;
+        while (*a == ' ' || *a == '\t') a++;
+        b = a + strlen(a);
+        while (b > a && (b[-1] == ' ' || b[-1] == '\t')) b--;
+        size_t k = (size_t)(b - a);
+        if (k > PLAT_FEED_NAME_MAX - 1) {             /* cut, but never inside a UTF-8 character */
+            k = PLAT_FEED_NAME_MAX - 1;
+            while (k > 0 && ((unsigned char)a[k] & 0xC0) == 0x80) k--;
+        }
+        memcpy(g_feed_name[s], a, k); g_feed_name[s][k] = 0;
+        /* guards: a very short name would match half the ports there are, and a controller's
+         * name would make the controller a feed port (refused as input, sent feed bytes) */
+        const char *why = !k ? NULL : k < 4 ? "shorter than 4 characters"
+                        : midiout_known_controller(g_feed_name[s]) ? "the name of a known controller" : NULL;
+        if (why) od2_log("settings: feed port \"%s\" ignored (%s) -- using \"%s\"", g_feed_name[s], why, PLAT_FEED_DEFAULT[s]);
+        if (!k || why) snprintf(g_feed_name[s], sizeof g_feed_name[s], "%s", PLAT_FEED_DEFAULT[s]);
+    }
+}
+const char *plat_midi_feed_name(int slot) {
+    return slot >= 0 && slot < PLAT_FEEDS ? g_feed_name[slot] : "";
+}
+/* Red Wave: the stream feed ports (the four configured names above). Red Wave
+ * only ever opens them as outputs, through plat_midi_feed_open() and only while
+ * its setting is on. Here they are refused for everything else -- never an input
+ * (even when OD2_MIDI_DEV names one: what goes out to loopMIDI comes straight
+ * back in), never a light output, never auto-picked. A port whose name contains
+ * a configured name (any case) counts. */
+int plat_midi_port_feed(const char *name) {
+    if (!name || midiout_known_controller(name)) return 0;   /* the controller is never a feed port */
+    for (int i = 0; i < PLAT_FEEDS; i++) if (g_feed_name[i][0] && has_ci(name, g_feed_name[i])) return 1;
+    return 0;
+}
+/* Which port slot's feed opens: the exact configured name first, else the first port
+ * that contains it (any case). Never a known controller, never a port that is not a
+ * feed port, and in the substring pass never a port named exactly as ANOTHER slot
+ * ("RedWave" must not grab "RedWave Samplers"). try_open(i) opens port i (1 = ok;
+ * NULL = only say which). Returns the index, or -1. No I/O: the tests call it. */
+int plat_midi_feed_pick(int slot, const char *const *names, int n, int (*try_open)(int i, void *ctx), void *ctx) {
+    if (slot < 0 || slot >= PLAT_FEEDS || !g_feed_name[slot][0]) return -1;
+    const char *want = g_feed_name[slot];
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < n; i++) {
+            const char *nm = names[i];
+            if (!nm || !*nm || midiout_known_controller(nm) || !plat_midi_port_feed(nm)) continue;
+            if (pass == 0) { if (strcmp(nm, want)) continue; }
+            else {
+                if (!has_ci(nm, want)) continue;
+                int other = 0;
+                for (int s = 0; s < PLAT_FEEDS; s++) if (s != slot && !strcmp(nm, g_feed_name[s])) other = 1;
+                if (other) continue;
+            }
+            if (!try_open || try_open(i, ctx)) return i;
+        }
+    return -1;
+}
+int plat_midi_port_ok(const char *name, int output, const char *filter) {
+    if (!name || !*name) return 0;                    /* an empty name would match anything */
+    if (plat_midi_port_feed(name)) return 0;          /* stream feeds: only plat_midi_feed_open() */
+    int named = filter && *filter;
+    if (named && !strstr(name, filter)) return 0;
+    if (plat_midi_port_virtual(name)) return named && !output;
+    if (!output) return 1;
+    return named || midiout_known_controller(name);
+}
+/* once: set by the caller after its first scan, so each port is logged once.
+ * Ports that OD2_MIDI_DEV does not name are left out silently (the user chose). */
+/* Choosing the input. OD2_MIDI_DEV set: the first port it names. Unset: a known
+ * controller (midiout_known_controller: the FLX4) first; only when none is there,
+ * any other non-virtual port (loopMIDI ports can have any name).
+ * A known controller that is there but will not open (Mixxx holding it) is never
+ * passed over for another port: *busy is set, the caller retries in 2 s.
+ * try_open(i) opens port i (1 = ok). Returns the index opened, or -1. */
+int plat_midi_pick_input(const char *const *names, int n, const char *filter,
+                         int (*try_open)(int i, void *ctx), void *ctx, int *busy) {
+    *busy = -1;
+    if (filter && *filter) {
+        for (int i = 0; i < n; i++) if (plat_midi_port_ok(names[i], 0, filter) && try_open(i, ctx)) return i;
+        return -1;
+    }
+    for (int i = 0; i < n; i++)
+        if (plat_midi_port_ok(names[i], 0, NULL) && midiout_known_controller(names[i])) {
+            if (try_open(i, ctx)) return i;
+            if (*busy < 0) *busy = i;
+        }
+    if (*busy >= 0) return -1;
+    for (int i = 0; i < n; i++)
+        if (plat_midi_port_ok(names[i], 0, NULL) && !midiout_known_controller(names[i]) && try_open(i, ctx)) return i;
+    return -1;
+}
+static void busy_log(const char *name, int *said) {    /* once, until it opens */
+    if (*said) return;
+    *said = 1;
+    od2_log("midi: %s is busy (is Mixxx running?) -- trying again every 2 s", name);
+}
+
+static void skip_log(const char *what, const char *name, int *once) {
+    const char *f = getenv("OD2_MIDI_DEV");
+    if (*once || !name || !*name || (f && *f && !strstr(name, f))) return;
+    od2_log("midi: skipped %s port \"%s\" (%s)", what, name,
+            plat_midi_port_virtual(name) ? (f && *f ? "virtual / loop-back: never an output" : "virtual / loop-back: set OD2_MIDI_DEV to use it")
+                                         : "not a known controller: set OD2_MIDI_DEV to send it lights");
+}
+
+#define MIDI_OUT_STUBS \
+    int  plat_midi_out_open(const char *in_name, char *name, size_t n) { (void)in_name; (void)name; (void)n; return 0; } \
+    int  plat_midi_send(const uint8_t *b, int n) { (void)b; (void)n; return -1; } \
+    int  plat_midi_send_sysex(const uint8_t *b, int n) { (void)b; (void)n; return -1; } \
+    void plat_midi_out_close(void) {}     int  plat_midi_echo_ccs(void) { return 0; }
+
 #if defined(OD2_MIDI_NONE)
 int  plat_midi_open(char *name, size_t n) { (void)name; (void)n; return 0; }
 int  plat_midi_read(uint8_t *buf, int max) { (void)buf; (void)max; return -1; }
 void plat_midi_close(void) {}
+MIDI_OUT_STUBS
 
 #elif defined(_WIN32)
 /* ---- MIDI: Windows (WinMM) ------------------------------------------------------- */
 static HMIDIIN g_hin;
 static UINT g_ndev;
+static _Atomic unsigned g_sx_at;                     /* timeGetTime() of the last sysex sent (+1, 0 = none) */
+static _Atomic int g_echo;                           /* CCs that came in <= 30 ms after it */
 static void CALLBACK win_midi_cb(HMIDIIN h, UINT msg, DWORD_PTR inst, DWORD_PTR p1, DWORD_PTR p2) {
     (void)h; (void)inst; (void)p2;
     if (msg == MIM_DATA) {
         uint8_t b[3] = { (uint8_t)p1, (uint8_t)(p1 >> 8), (uint8_t)(p1 >> 16) };
+        unsigned at = atomic_load_explicit(&g_sx_at, memory_order_relaxed);
+        if ((b[0] & 0xF0) == 0xB0 && at && timeGetTime() + 1 - at <= 30) atomic_fetch_add(&g_echo, 1);
         int st = b[0], n = st >= 0xF8 ? 1 : (st & 0xE0) == 0xC0 ? 2 : 3;
         if (st >= 0xF0 && st < 0xF8) n = 1;
         mq_push(b, n);
     } else if (msg == MIM_CLOSE) atomic_store(&g_m_gone, 1);
 }
+int plat_midi_echo_ccs(void) { return atomic_exchange(&g_echo, 0); }
+static int win_try_in(int i, void *ctx) {
+    (void)ctx;
+    atomic_store(&g_m_gone, 0);
+    if (midiInOpen(&g_hin, (UINT)i, (DWORD_PTR)win_midi_cb, 0, CALLBACK_FUNCTION) != MMSYSERR_NOERROR) { g_hin = NULL; return 0; }
+    midiInStart(g_hin);
+    return 1;
+}
 int plat_midi_open(char *name, size_t n) {
+    static int logged, busy_said;
     UINT cnt = midiInGetNumDevs();
     g_ndev = cnt;
+    if (cnt > 64) cnt = 64;
+    static char nm[64][MAXPNAMELEN]; const char *names[64];
     for (UINT i = 0; i < cnt; i++) {
         MIDIINCAPSA caps;
-        if (midiInGetDevCapsA(i, &caps, sizeof caps) != MMSYSERR_NOERROR || !wants(caps.szPname)) continue;
-        atomic_store(&g_m_gone, 0);
-        if (midiInOpen(&g_hin, i, (DWORD_PTR)win_midi_cb, 0, CALLBACK_FUNCTION) != MMSYSERR_NOERROR) { g_hin = NULL; continue; }
-        midiInStart(g_hin);
-        snprintf(name, n, "%s", caps.szPname);
-        return 1;
+        nm[i][0] = 0;
+        if (midiInGetDevCapsA(i, &caps, sizeof caps) == MMSYSERR_NOERROR) snprintf(nm[i], sizeof nm[i], "%s", caps.szPname);
+        names[i] = nm[i];
+        if (!plat_midi_port_ok(nm[i], 0, getenv("OD2_MIDI_DEV"))) skip_log("input", nm[i], &logged);
     }
-    return 0;
+    logged = 1;
+    int busy, got = plat_midi_pick_input(names, (int)cnt, getenv("OD2_MIDI_DEV"), win_try_in, NULL, &busy);
+    if (got < 0) { if (busy >= 0) busy_log(names[busy], &busy_said); return 0; }
+    busy_said = 0;
+    snprintf(name, n, "%s", names[got]);
+    return 1;
 }
 int plat_midi_read(uint8_t *buf, int max) {
     if (!g_hin) return -1;
@@ -200,6 +408,73 @@ int plat_midi_read(uint8_t *buf, int max) {
 }
 void plat_midi_close(void) {
     if (g_hin) { midiInStop(g_hin); midiInReset(g_hin); midiInClose(g_hin); g_hin = NULL; }
+}
+
+/* output: the port with the input's name (the FLX4 has one of each), else one
+ * whose name contains it or is contained in it; always within OD2_MIDI_DEV */
+static HMIDIOUT g_hout;
+static MIDIHDR  g_sx;                                /* one sysex in flight at a time */
+static char     g_sx_buf[256];
+static int      g_sx_prep;
+int plat_midi_out_open(const char *in_name, char *name, size_t n) {
+    static int logged;
+    if (g_hout) return 1;
+    if (getenv("OD2_TEST") || !in_name || !*in_name) return 0;
+    UINT cnt = midiOutGetNumDevs();
+    for (int pass = 0; pass < 2; pass++)
+        for (UINT i = 0; i < cnt; i++) {
+            MIDIOUTCAPSA caps;
+            if (midiOutGetDevCapsA(i, &caps, sizeof caps) != MMSYSERR_NOERROR || !caps.szPname[0]) continue;
+            if (!plat_midi_port_ok(caps.szPname, 1, getenv("OD2_MIDI_DEV"))) { if (pass) skip_log("output", caps.szPname, &logged); continue; }
+            int match = pass == 0 ? !strcmp(caps.szPname, in_name)
+                                  : strstr(caps.szPname, in_name) != NULL || strstr(in_name, caps.szPname) != NULL;
+            if (!match) continue;
+            if (midiOutOpen(&g_hout, i, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { g_hout = NULL; continue; }
+            snprintf(name, n, "%s", caps.szPname);
+            logged = 1;
+            return 1;
+        }
+    logged = 1;
+    return 0;
+}
+int plat_midi_send(const uint8_t *b, int n) {
+    if (!g_hout || n < 1 || n > 3) return -1;
+    DWORD m = b[0] | (n > 1 ? (DWORD)b[1] << 8 : 0) | (n > 2 ? (DWORD)b[2] << 16 : 0);
+    return midiOutShortMsg(g_hout, m) == MMSYSERR_NOERROR ? 0 : -1;
+}
+/* returns 0 sent, 1 busy (the last one is still going out: skipped), -1 error */
+int plat_midi_send_sysex(const uint8_t *b, int n) {
+    if (!g_hout || n < 2 || n > (int)sizeof g_sx_buf) return -1;
+    if (g_sx_prep) {
+        if (!(g_sx.dwFlags & MHDR_DONE)) return 1;
+        midiOutUnprepareHeader(g_hout, &g_sx, sizeof g_sx); g_sx_prep = 0;
+    }
+    memcpy(g_sx_buf, b, (size_t)n);
+    memset(&g_sx, 0, sizeof g_sx);
+    g_sx.lpData = g_sx_buf; g_sx.dwBufferLength = (DWORD)n; g_sx.dwBytesRecorded = (DWORD)n;
+    if (midiOutPrepareHeader(g_hout, &g_sx, sizeof g_sx) != MMSYSERR_NOERROR) return -1;
+    g_sx_prep = 1;
+    if (midiOutLongMsg(g_hout, &g_sx, sizeof g_sx) != MMSYSERR_NOERROR) {   /* never left prepared */
+        midiOutUnprepareHeader(g_hout, &g_sx, sizeof g_sx); g_sx_prep = 0;
+        return -1;
+    }
+    atomic_store_explicit(&g_sx_at, timeGetTime() + 1, memory_order_relaxed);
+    return 0;
+}
+void plat_midi_out_close(void) {
+    if (!g_hout) return;
+    MMRESULT r = MMSYSERR_NOERROR, e;
+    if (g_sx_prep) {                                  /* a sysex in flight: up to 20 ms, then cut it off */
+        Uint32 t0 = SDL_GetTicks();
+        while (!(g_sx.dwFlags & MHDR_DONE) && SDL_GetTicks() - t0 < 20) Sleep(1);
+        if (!(g_sx.dwFlags & MHDR_DONE) && (e = midiOutReset(g_hout)) != MMSYSERR_NOERROR) r = e;
+        if ((e = midiOutUnprepareHeader(g_hout, &g_sx, sizeof g_sx)) != MMSYSERR_NOERROR && !r) r = e;
+        g_sx_prep = 0;
+    }
+    if ((e = midiOutClose(g_hout)) != MMSYSERR_NOERROR && !r) r = e;
+    if (r) od2_log("midi: closing the output port reported error %u (unplugged?)", (unsigned)r);
+    g_hout = NULL;
+    atomic_store(&g_sx_at, 0);
 }
 
 #elif defined(__APPLE__)
@@ -251,45 +526,142 @@ void plat_midi_close(void) {
     }
     g_mopen = 0;
 }
+MIDI_OUT_STUBS                                       /* CoreMIDI output: not yet */
 
 #elif defined(__linux__)
 /* ---- MIDI: Linux (ALSA raw-MIDI device files, no libraries needed) --------------- */
-static int g_mfd = -1;
+static int g_mfd = -1, g_mrw;                        /* g_mrw: opened read / write (lights possible) */
+static int g_mvirt;                                  /* the open device is a virtual / loop-back one */
+static Uint32 g_sx_at;                               /* SDL_GetTicks() of the last sysex (+1, 0 = none) */
+static int g_echo;
+static void card_name(const char *path, char *name, size_t n) {   /* friendly name: the sound card id */
+    snprintf(name, n, "%s", path);
+    int card = -1; sscanf(path, "/dev/snd/midiC%d", &card);
+    if (card < 0) return;
+    char p[64], id[96] = ""; snprintf(p, sizeof p, "/proc/asound/card%d/id", card);
+    FILE *f = fopen(p, "r");
+    if (f) { if (fgets(id, sizeof id, f)) { id[strcspn(id, "\n")] = 0; if (id[0]) snprintf(name, n, "%s", id); } fclose(f); }
+}
+static int lin_open_path(const char *path) {
+    int fd = open(path, O_RDWR | O_NONBLOCK);
+    g_mrw = fd >= 0;
+    if (fd < 0) fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return 0;
+    g_mfd = fd;
+    return 1;
+}
+static int lin_try_in(int i, void *ctx) { return lin_open_path(((glob_t *)ctx)->gl_pathv[i]); }
 int plat_midi_open(char *name, size_t n) {
-    const char *forced = getenv("OD2_MIDI_DEV");
+    static int logged, busy_said;
+    const char *forced = getenv("OD2_MIDI_DEV");      /* here: a device path, e.g. /dev/snd/midiC1D0 */
+    char nm[160] = "";
+    if (forced && *forced) {                          /* named explicitly: that device */
+        card_name(forced, nm, sizeof nm);
+        if (!lin_open_path(forced)) return 0;
+        snprintf(name, n, "%s", nm); g_mvirt = plat_midi_port_virtual(nm);
+        return 1;
+    }
     glob_t gl; memset(&gl, 0, sizeof gl);
-    const char *path = NULL;
-    if (forced && *forced) path = forced;
-    else if (glob("/dev/snd/midiC*D*", 0, NULL, &gl) == 0 && gl.gl_pathc > 0) path = gl.gl_pathv[0];
     int ok = 0;
-    if (path) {
-        int fd = open(path, O_RDONLY | O_NONBLOCK);
-        if (fd >= 0) {
-            g_mfd = fd; ok = 1;
-            snprintf(name, n, "%s", path);
-            int card = -1; sscanf(path, "/dev/snd/midiC%d", &card);
-            if (card >= 0) {                          /* friendly name from the sound card id */
-                char p[64], id[96] = ""; snprintf(p, sizeof p, "/proc/asound/card%d/id", card);
-                FILE *f = fopen(p, "r");
-                if (f) { if (fgets(id, sizeof id, f)) { id[strcspn(id, "\n")] = 0; snprintf(name, n, "%s", id); } fclose(f); }
-            }
+    if (glob("/dev/snd/midiC*D*", 0, NULL, &gl) == 0) {
+        int cnt = gl.gl_pathc > 64 ? 64 : (int)gl.gl_pathc;
+        static char nms[64][160]; const char *names[64];
+        for (int i = 0; i < cnt; i++) {
+            card_name(gl.gl_pathv[i], nms[i], sizeof nms[i]); names[i] = nms[i];
+            if (!plat_midi_port_ok(nms[i], 0, NULL)) skip_log("input", nms[i], &logged);
         }
+        int busy, got = plat_midi_pick_input(names, cnt, NULL, lin_try_in, &gl, &busy);
+        if (got >= 0) { snprintf(name, n, "%s", names[got]); g_mvirt = plat_midi_port_virtual(names[got]); ok = 1; busy_said = 0; }
+        else if (busy >= 0) busy_log(names[busy], &busy_said);
     }
     globfree(&gl);
+    logged = 1;
     return ok;
 }
+int plat_midi_echo_ccs(void) { int e = g_echo; g_echo = 0; return e; }
 int plat_midi_read(uint8_t *buf, int max) {
     if (g_mfd < 0) return -1;
     ssize_t r = read(g_mfd, buf, (size_t)max);
     if (r < 0) return errno == EAGAIN || errno == EINTR ? 0 : -1;
     if (r == 0) return getenv("OD2_MIDI_DEV") ? 0 : -1;  /* EOF: device went away */
+    if (g_sx_at && SDL_GetTicks() + 1 - g_sx_at <= 30)   /* keep-alive echo (read time: approximate) */
+        for (ssize_t i = 0; i < r; i++) if ((buf[i] & 0xF0) == 0xB0) g_echo++;
     return (int)r;
 }
-void plat_midi_close(void) { if (g_mfd >= 0) close(g_mfd); g_mfd = -1; }
+void plat_midi_close(void) { if (g_mfd >= 0) close(g_mfd); g_mfd = -1; g_mrw = 0; }
+static int g_mout;
+int plat_midi_out_open(const char *in_name, char *name, size_t n) {
+    static int logged;
+    if (getenv("OD2_TEST") || g_mfd < 0 || !g_mrw || !in_name || !*in_name) return 0;
+    const char *forced = getenv("OD2_MIDI_DEV");
+    /* the path names the device explicitly; the card id decides virtual / known */
+    if (g_mvirt || !(forced && *forced ? 1 : plat_midi_port_ok(in_name, 1, NULL))) { skip_log("output", in_name, &logged); logged = 1; return 0; }
+    snprintf(name, n, "%s", in_name);
+    g_mout = 1;
+    return 1;
+}
+static int raw_write(const uint8_t *b, int n) {
+    if (!g_mout || g_mfd < 0) return -1;
+    ssize_t w = write(g_mfd, b, (size_t)n);
+    if (w < 0) return errno == EAGAIN ? 1 : -1;
+    return w == n ? 0 : 1;
+}
+int plat_midi_send(const uint8_t *b, int n) { return n >= 1 && n <= 3 ? raw_write(b, n) : -1; }
+int plat_midi_send_sysex(const uint8_t *b, int n) { int r = raw_write(b, n); if (!r) g_sx_at = SDL_GetTicks() + 1; return r; }
+void plat_midi_out_close(void) { g_mout = 0; g_sx_at = 0; }   /* the file is the input's: closed with it */
 
 #else
 /* ---- MIDI: no backend on this platform ------------------------------------------- */
 int  plat_midi_open(char *name, size_t n) { (void)name; (void)n; return 0; }
 int  plat_midi_read(uint8_t *buf, int max) { (void)buf; (void)max; return -1; }
 void plat_midi_close(void) {}
+MIDI_OUT_STUBS
+#endif
+
+/* ---- MIDI: stream feed outputs (Red Wave) --------------------------------------------
+ * Up to PLAT_FEEDS output-only ports, opened by name: the exact name first,
+ * else the first port whose name contains it (case-insensitive), and only if
+ * plat_midi_port_feed() lists it (the allow-list). Never an input, never in
+ * test mode (feeds.c has a fake sink for tests). Main thread only; WinMM short
+ * messages to loopMIDI do not block. Other systems: not found (loopMIDI is
+ * Windows-only). */
+#if defined(_WIN32) && !defined(OD2_MIDI_NONE)
+static HMIDIOUT g_feed_out[PLAT_FEEDS];
+static int win_try_feed(int i, void *ctx) {
+    int slot = *(int *)ctx;
+    if (midiOutOpen(&g_feed_out[slot], (UINT)i, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) { g_feed_out[slot] = NULL; return 0; }
+    return 1;
+}
+int plat_midi_feed_open(int slot, const char *want, char *name, size_t n) {
+    if (slot < 0 || slot >= PLAT_FEEDS || !want || !*want || strcmp(want, g_feed_name[slot]) || !plat_midi_port_feed(want)) return 0;
+    if (g_feed_out[slot]) return 1;
+    if (getenv("OD2_TEST")) return 0;
+    UINT cnt = midiOutGetNumDevs();
+    if (cnt > 64) cnt = 64;
+    static char nm[64][MAXPNAMELEN]; const char *names[64];
+    for (UINT i = 0; i < cnt; i++) {                  /* device index = list index (empty name if caps fail) */
+        MIDIOUTCAPSA caps;
+        nm[i][0] = 0;
+        if (midiOutGetDevCapsA(i, &caps, sizeof caps) == MMSYSERR_NOERROR) snprintf(nm[i], sizeof nm[i], "%s", caps.szPname);
+        names[i] = nm[i];
+    }
+    int got = plat_midi_feed_pick(slot, names, (int)cnt, win_try_feed, &slot);   /* skips known controllers in every pass */
+    if (got < 0) return 0;
+    snprintf(name, n, "%s", names[got]);
+    return 1;
+}
+int plat_midi_feed_send(int slot, const uint8_t *b, int n) {
+    if (slot < 0 || slot >= PLAT_FEEDS || !g_feed_out[slot] || n < 1 || n > 3) return -1;
+    DWORD m = b[0] | (n > 1 ? (DWORD)b[1] << 8 : 0) | (n > 2 ? (DWORD)b[2] << 16 : 0);
+    return midiOutShortMsg(g_feed_out[slot], m) == MMSYSERR_NOERROR ? 0 : -1;
+}
+void plat_midi_feed_close(int slot) {
+    if (slot < 0 || slot >= PLAT_FEEDS || !g_feed_out[slot]) return;
+    midiOutClose(g_feed_out[slot]);
+    g_feed_out[slot] = NULL;
+}
+#else
+int  plat_midi_feed_open(int slot, const char *want, char *name, size_t n) { (void)slot; (void)want; (void)name; (void)n; return 0; }
+int  plat_midi_feed_send(int slot, const uint8_t *b, int n) { (void)slot; (void)b; (void)n; return -1; }
+void plat_midi_feed_close(int slot) { (void)slot; }
 #endif

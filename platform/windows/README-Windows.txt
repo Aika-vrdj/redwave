@@ -1,8 +1,10 @@
-decks4all 1.0 -- Windows (64-bit, Windows 10 or 11)
+Red Wave 1.0.1 (a modified decks4all 1.0) -- Windows (64-bit, Windows 10 or 11)
 by Kim Schultz  ·  @kimschultz.jpg  ·  kimschultz.com.br
+Modified for Red Wave by Aika, 2026. Not affiliated with or endorsed by the
+original author.
 
 RUN
-  Double-click "decks4all.exe". Nothing to install.
+  Double-click "redwave.exe". Nothing to install.
   Windows SmartScreen may say "Windows protected your PC" because the app is
   not signed: click "More info" > "Run anyway".
 
@@ -10,7 +12,7 @@ RUN
   track in it) onto the window; it is remembered.
   In the browser, D-pad / arrow RIGHT opens a folder and LEFT goes up a
   folder, so you can reach music anywhere on your disks.
-  Command line: "decks4all.exe" [--size WxH] [--fullscreen] [folder]
+  Command line: "redwave.exe" [--size WxH] [--fullscreen] [folder]
 
 CONTROLS
   Gamepad: Xbox / PlayStation / most USB pads, buttons by position like the
@@ -22,10 +24,15 @@ CONTROLS
   Full list: CONTROLS.md
 
 BUGS & IDEAS
-  Found a bug, or have an idea? I'd love to hear it: send me a message on
-  Instagram, @kimschultz.jpg, with what you were doing and the log.txt from
-  the folder below. Thank you!
+  Found a bug, or have an idea? Please open an issue on the Red Wave GitHub
+  repo, with what you were doing and the log.txt from the folder below.
+  Thank you!
 
 FILES
   Settings, mapping, analysis cache and log.txt:
-  %APPDATA%\decks4all\
+  %APPDATA%\decks4all\  (the decks4all name is kept for compatibility)
+
+LICENSE
+  Red Wave is free software under the GNU GPL, version 3 or later (see LICENSE).
+  The complete source code is on the Red Wave GitHub repository, in the
+  Releases page next to this download.

@@ -1,5 +1,7 @@
-decks4all 1.0 -- macOS
+Red Wave 1.0.1 (a modified decks4all 1.0) -- macOS
 by Kim Schultz  ·  @kimschultz.jpg  ·  kimschultz.com.br
+Modified for Red Wave by Aika, 2026. Not affiliated with or endorsed by the
+original author.
 
 BUILD (once, on your Mac)
   Double-click "Build on Mac.command" in the decks4all folder, or in Terminal:
@@ -23,9 +25,9 @@ CONTROLS
   CoreMIDI. Full list: port/decks4all/CONTROLS.md
 
 BUGS & IDEAS
-  Found a bug, or have an idea? I'd love to hear it: send me a message on
-  Instagram, @kimschultz.jpg, with what you were doing and the log.txt from
-  the folder below. Thank you!
+  Found a bug, or have an idea? Please open an issue on the Red Wave GitHub
+  repo, with what you were doing and the log.txt from the folder below.
+  Thank you!
 
 FILES
   ~/Library/Application Support/decks4all/

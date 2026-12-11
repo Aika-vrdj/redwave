@@ -1,5 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Streaming track analysis: 3-band waveform, tempo, beat grid, auto cue.
  *
  * Fed with the decoded stereo stream (any rate). Nothing keeps the PCM:
@@ -72,6 +73,7 @@ struct Analyzer {
 
     int64_t frames;
     int64_t first_audible;       /* -1 until found */
+    KeyDet *kd;                  /* key detection, when wanted (analyzer_want_key) */
 };
 
 Analyzer *analyzer_new(int rate, Track *publish_to) {
@@ -140,6 +142,12 @@ void analyzer_feed(Analyzer *a, const int16_t *s, int frames) {
         }
         a->frames++;
     }
+    if (a->kd) keydet_feed(a->kd, s, frames);
+}
+
+void analyzer_want_key(Analyzer *a, int on) {
+    if (on && !a->kd && a->frames == 0) a->kd = keydet_new(a->rate);
+    else if (!on && a->kd) { keydet_free(a->kd); a->kd = NULL; }
 }
 
 /* ---- tempo ------------------------------------------------------------- */
@@ -228,6 +236,7 @@ static int cmp_f(const void *a, const void *b) {
 
 int analyzer_finish(Analyzer *a, AnalysisResult *r) {
     memset(r, 0, sizeof *r);
+    if (a->kd) { r->key = keydet_finish(a->kd, &r->key_conf); r->key_done = 1; }
     if (a->col_acc > 0) wave_push(a);
     r->duration = (double)a->frames / a->rate;
     r->audio_start = a->first_audible >= 0 ? (double)a->first_audible / a->rate : 0;
@@ -463,5 +472,260 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
 void analyzer_free(Analyzer *a) {
     if (!a) return;
     free(a->wave); free(a->env_low.v); free(a->env_hi.v); free(a->fine.v);
+    keydet_free(a->kd);
     free(a);
+}
+
+/* ---- musical key ------------------------------------------------------------
+ * Fed the same decoded stream as the tempo analysis (or on its own for a
+ * track whose analysis is cached but has no key yet). Nothing keeps the PCM:
+ * memory is one FFT frame plus the averaged spectrum.
+ *
+ *  1. mono, decimated to ~5.5 kHz in two steps: sums of 4 samples (cheap,
+ *     -10 dB and more where it folds), then a 4th-order Butterworth low-pass
+ *     at 0.42 x the final rate and every 2nd sample (44.1 kHz / 8);
+ *  2. 8192-point Hann frames (1.5 s, hop 0.74 s), magnitude spectrum
+ *     50-1800 Hz (A1 .. A6 and a bit: 5.2 octaves, 0.67 Hz per bin);
+ *     frames under -55 dBFS are skipped (silence, fades);
+ *  3. each frame is whitened (minus the local mean over +-1/6 octave,
+ *     so drums and noise do not count, peaks do) and normalised, so loud
+ *     and quiet parts weigh the same; the frames are summed per bin;
+ *  4. at the end the bins fold into 120 pitch-class bins (10 cents each),
+ *     the tuning is taken as the circular mean of where the energy sits
+ *     inside the semitone (+-50 cents), and the 120 bins fold into a
+ *     12-bin chroma centred on that tuning (cosine weights, +-50 cents);
+ *  5. the chroma, squared (the strongest pitch classes count most), is
+ *     correlated (Pearson) with 24 rotated key profiles: Temperley's revised
+ *     Kostka-Payne profiles as Essentia ships them ("temperley"), minor
+ *     scores x 1.02. Tried on a 300-track test library against Mixxx's keys:
+ *     Essentia "edma", Shaath (libKeyFinder) and Krumhansl agreed less
+ *     (see docs/ARCHITECTURE.md). Best correlation < 0.35, or < 0.45 on a
+ *     flat chroma (drums, noise, speech): no key.
+ * Keys are Mixxx's ChromaticKey numbers: 1-12 C..B major, 13-24 C..B minor. */
+#define KD_N    8192
+#define KD_H    4096
+#define KD_FLO  50.0
+#define KD_FHI  1800.0
+#define KD_FINE 120                            /* pitch-class bins of 10 cents */
+
+typedef struct { float b0, b1, b2, a1, a2, z1, z2; } BqF;
+static void bqf_lp(BqF *q, double f, double rate, double Q) {
+    double w = 2 * M_PI * f / rate, c = cos(w), al = sin(w) / (2 * Q), a0 = 1 + al;
+    q->b0 = (float)((1 - c) / 2 / a0); q->b1 = (float)((1 - c) / a0); q->b2 = q->b0;
+    q->a1 = (float)(-2 * c / a0); q->a2 = (float)((1 - al) / a0); q->z1 = q->z2 = 0;
+}
+static inline float bqf_run(BqF *q, float x) {
+    float y = q->b0 * x + q->z1;
+    q->z1 = q->b1 * x - q->a1 * y + q->z2;
+    q->z2 = q->b2 * x - q->a2 * y;
+    return y;
+}
+
+struct KeyDet {
+    int     d1, d2, ph1, ph2;                  /* decimation: box sums of d1 samples, then every d2-th */
+    float   box;
+    double  fs;                                /* decimated rate */
+    BqF     lp[2];
+    float   buf[KD_N]; int fill;
+    float   win[KD_N];
+    float   cs[KD_N / 4], sn[KD_N / 4];        /* twiddles of the N/2 complex FFT */
+    float  *pc, *ps;                           /* per used bin: the real-FFT post twiddle */
+    int     rev[KD_N / 2];
+    float   zr[KD_N / 2], zi[KD_N / 2];
+    int     kmin, kmax, nb;                    /* spectrum bins used */
+    float  *mag, *pre, *wh, *acc, *acc_raw;    /* per bin: this frame, prefix sums, whitened, sum of whitened frames, of raw frames */
+    int    *wlo, *whi;                         /* whitening window per bin */
+    int     frames, used;
+};
+
+KeyDet *keydet_new(int rate) {
+    KeyDet *k = calloc(1, sizeof *k);
+    if (!k) return NULL;
+    int dec = (int)lround(rate / 5512.5); if (dec < 1) dec = 1;
+    k->d1 = dec >= 8 ? dec / 2 : 1; k->d2 = dec / k->d1;    /* 44.1 kHz: 4 x 2, 48 kHz: 4 x 2 (6 kHz) */
+    k->fs = (double)rate / (k->d1 * k->d2);
+    double fc = 0.42 * k->fs, r1 = (double)rate / k->d1;
+    bqf_lp(&k->lp[0], fc, r1, 0.5412); bqf_lp(&k->lp[1], fc, r1, 1.3066);   /* 4th-order Butterworth */
+    for (int i = 0; i < KD_N; i++) k->win[i] = 0.5f - 0.5f * cosf(2 * (float)M_PI * i / KD_N);
+    int M = KD_N / 2, bits = 0; while ((1 << bits) < M) bits++;
+    for (int i = 0; i < M; i++) { int r = 0; for (int b = 0; b < bits; b++) if (i >> b & 1) r |= 1 << (bits - 1 - b); k->rev[i] = r; }
+    for (int i = 0; i < M / 2; i++) { k->cs[i] = cosf(2 * (float)M_PI * i / M); k->sn[i] = -sinf(2 * (float)M_PI * i / M); }
+    k->kmin = (int)ceil(KD_FLO * KD_N / k->fs);
+    double fhi = KD_FHI < 0.45 * k->fs ? KD_FHI : 0.45 * k->fs;
+    k->kmax = (int)floor(fhi * KD_N / k->fs);
+    k->nb = k->kmax - k->kmin + 1;
+    k->mag = calloc(k->nb, sizeof(float)); k->pre = calloc(k->nb + 1, sizeof(float)); k->wh = calloc(k->nb, sizeof(float));
+    k->acc = calloc(k->nb, sizeof(float)); k->acc_raw = calloc(k->nb, sizeof(float));
+    k->wlo = calloc(k->nb, sizeof(int)); k->whi = calloc(k->nb, sizeof(int));
+    k->pc = calloc(k->nb, sizeof(float)); k->ps = calloc(k->nb, sizeof(float));
+    if (!k->pc || !k->ps || !k->mag || !k->pre || !k->wh || !k->acc || !k->acc_raw || !k->wlo || !k->whi) { keydet_free(k); return NULL; }
+    const double r6 = pow(2.0, 1.0 / 6);
+    for (int b = 0; b < k->nb; b++) {
+        double kk = k->kmin + b;
+        int lo = (int)floor(kk / r6) - k->kmin, hi = (int)ceil(kk * r6) - k->kmin;
+        k->wlo[b] = lo < 0 ? 0 : lo; k->whi[b] = hi >= k->nb ? k->nb - 1 : hi;
+        double ang = -2 * M_PI * kk / KD_N;
+        k->pc[b] = (float)cos(ang); k->ps[b] = (float)sin(ang);
+    }
+    return k;
+}
+
+void keydet_free(KeyDet *k) {
+    if (!k) return;
+    free(k->mag); free(k->pre); free(k->wh); free(k->acc); free(k->acc_raw); free(k->wlo); free(k->whi); free(k->pc); free(k->ps);
+    free(k);
+}
+
+/* in-place radix-2 complex FFT of size KD_N/2 */
+static void kd_fft(KeyDet *k) {
+    int M = KD_N / 2;
+    float *re = k->zr, *im = k->zi;
+    for (int i = 0; i < M; i++) { int j = k->rev[i]; if (j > i) { float t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    for (int len = 2; len <= M; len <<= 1) {
+        int half = len >> 1, step = M / len;
+        for (int s = 0; s < M; s += len)
+            for (int j = 0; j < half; j++) {
+                float wr = k->cs[j * step], wi = k->sn[j * step];
+                int a = s + j, b = a + half;
+                float tr = re[b] * wr - im[b] * wi, ti = re[b] * wi + im[b] * wr;
+                re[b] = re[a] - tr; im[b] = im[a] - ti;
+                re[a] += tr; im[a] += ti;
+            }
+    }
+}
+
+static void kd_frame(KeyDet *k) {
+    k->frames++;
+    double e = 0;
+    for (int i = 0; i < KD_N; i++) e += (double)k->buf[i] * k->buf[i];
+    if (e / KD_N < 3.2e-6) return;                       /* < -55 dBFS: silence */
+    int M = KD_N / 2;
+    for (int i = 0; i < M; i++) { k->zr[i] = k->buf[2 * i] * k->win[2 * i]; k->zi[i] = k->buf[2 * i + 1] * k->win[2 * i + 1]; }
+    kd_fft(k);
+    /* the real spectrum from the packed complex one */
+    double tot = 0;
+    for (int b = 0; b < k->nb; b++) {
+        int q = k->kmin + b, p = (M - q) & (M - 1);
+        float ar = k->zr[q], ai = k->zi[q], br = k->zr[p], bi = -k->zi[p];   /* Z[q], conj(Z[M-q]) */
+        float er = 0.5f * (ar + br), ei = 0.5f * (ai + bi);                    /* even part */
+        float orr = 0.5f * (ai - bi), oi = -0.5f * (ar - br);                  /* odd part: (Z - conj) / 2i */
+        float c = k->pc[b], s = k->ps[b];
+        float xr = er + orr * c - oi * s, xi = ei + orr * s + oi * c;
+        float m = sqrtf(xr * xr + xi * xi);
+        k->mag[b] = m; tot += m;
+    }
+    if (tot <= 0) return;
+    k->pre[0] = 0;
+    for (int b = 0; b < k->nb; b++) k->pre[b + 1] = k->pre[b] + k->mag[b];
+    double wt = 0;
+    for (int b = 0; b < k->nb; b++) {                    /* whitened: what stands above its neighbourhood */
+        float mean = (k->pre[k->whi[b] + 1] - k->pre[k->wlo[b]]) / (k->whi[b] - k->wlo[b] + 1);
+        float v = k->mag[b] - mean; if (v < 0) v = 0;
+        k->wh[b] = v;
+        wt += v;
+    }
+    if (wt <= 0) return;
+    float inv = (float)(1.0 / wt), invr = (float)(1.0 / tot);
+    for (int b = 0; b < k->nb; b++) { k->acc[b] += k->wh[b] * inv; k->acc_raw[b] += k->mag[b] * invr; }
+    k->used++;
+}
+
+void keydet_feed(KeyDet *k, const int16_t *s, int frames) {
+    const float sc = 0.5f / 32768.f;
+    for (int i = 0; i < frames; i++) {
+        k->box += s[2 * i] + s[2 * i + 1];
+        if (++k->ph1 < k->d1) continue;
+        float x = k->box * (sc / k->d1);
+        k->box = 0; k->ph1 = 0;
+        x = bqf_run(&k->lp[1], bqf_run(&k->lp[0], x));
+        if (++k->ph2 < k->d2) continue;
+        k->ph2 = 0;
+        k->buf[k->fill++] = x;
+        if (k->fill == KD_N) {
+            kd_frame(k);
+            memmove(k->buf, k->buf + KD_H, sizeof(float) * (KD_N - KD_H));
+            k->fill = KD_N - KD_H;
+        }
+    }
+}
+
+/* Temperley's revised profiles, as in Essentia's Key algorithm ("temperley"), tonic first */
+static const double KP_MAJ[12] = { 5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0 };
+static const double KP_MIN[12] = { 5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0 };
+#define KP_MINOR_BIAS 1.02
+#define KP_MIN_CORR   0.35
+
+static double pearson(const double *x, const double *p, int rot) {
+    double mx = 0, mp = 0;
+    for (int i = 0; i < 12; i++) { mx += x[i]; mp += p[i]; }
+    mx /= 12; mp /= 12;
+    double sxy = 0, sxx = 0, spp = 0;
+    for (int i = 0; i < 12; i++) {
+        double a = x[(i + rot) % 12] - mx, b = p[i] - mp;
+        sxy += a * b; sxx += a * a; spp += b * b;
+    }
+    return sxx > 0 && spp > 0 ? sxy / sqrt(sxx * spp) : 0;
+}
+
+/* the 12-bin chroma (C = 0) of a summed spectrum, tuning-corrected */
+static void kd_chroma(const KeyDet *k, const float *acc, double *chroma, double *tuning_cents) {
+    double fine[KD_FINE] = { 0 };
+    for (int b = 0; b < k->nb; b++) {
+        double f = (k->kmin + b) * k->fs / KD_N;
+        double p = 12 * log2(f / 440.0) + 69;            /* MIDI pitch */
+        double pc = fmod(p, 12.0) * (KD_FINE / 12); if (pc < 0) pc += KD_FINE;
+        int i0 = (int)pc; double fr = pc - i0;
+        fine[i0 % KD_FINE] += acc[b] * (1 - fr);
+        fine[(i0 + 1) % KD_FINE] += acc[b] * fr;
+    }
+    /* tuning: circular mean of the position inside the semitone */
+    double sx = 0, sy = 0;
+    for (int i = 0; i < KD_FINE; i++) {
+        double a = 2 * M_PI * (i % (KD_FINE / 12)) / (KD_FINE / 12.0);
+        sx += fine[i] * cos(a); sy += fine[i] * sin(a);
+    }
+    double off = atan2(sy, sx) / (2 * M_PI) * (KD_FINE / 12.0);   /* fine bins, -5 .. +5 */
+    if (tuning_cents) *tuning_cents = off * 1200.0 / KD_FINE;
+    for (int c = 0; c < 12; c++) {
+        double s = 0, centre = c * (KD_FINE / 12) + off;
+        for (int d = -KD_FINE / 24; d <= KD_FINE / 24; d++) {
+            double pos = centre + d;
+            int i = (int)floor(pos); double fr = pos - i;
+            double v = fine[((i % KD_FINE) + KD_FINE) % KD_FINE] * (1 - fr) + fine[(((i + 1) % KD_FINE) + KD_FINE) % KD_FINE] * fr;
+            s += v * (0.5 + 0.5 * cos(M_PI * d / (KD_FINE / 24.0 + 1)));
+        }
+        chroma[c] = s;
+    }
+}
+
+int keydet_finish(KeyDet *k, double *confidence) {
+    if (confidence) *confidence = 0;
+    if (!k || k->used < 4) return 0;                    /* < ~4 s of sound */
+    double ch[12];
+    kd_chroma(k, k->acc, ch, NULL);
+    double cmax = 0, csum = 0;                          /* how far the strongest pitch class stands out */
+    for (int c = 0; c < 12; c++) { csum += ch[c]; if (ch[c] > cmax) cmax = ch[c]; }
+    double peak = csum > 0 ? cmax * 12 / csum : 0;
+    for (int c = 0; c < 12; c++) ch[c] *= ch[c];
+    int best = 0; double bs = -2, second = -2;
+    for (int r = 0; r < 12; r++)
+        for (int m = 0; m < 2; m++) {
+            double s = pearson(ch, m ? KP_MIN : KP_MAJ, r) * (m ? KP_MINOR_BIAS : 1.0);
+            if (s > bs) { second = bs; bs = s; best = m ? 13 + r : 1 + r; }
+            else if (s > second) second = s;
+        }
+    if (getenv("OD2_DEBUG_KEY")) fprintf(stderr, "  key: best %.3f, second %.3f, chroma peak %.3f\n", bs, second, peak);
+    /* no tonal centre: a weak match on a flat chroma (drums only, noise, speech);
+     * no real track of the 300 tried went below 0.45 */
+    if (bs < KP_MIN_CORR || (bs < 0.45 && peak < 1.8)) return 0;
+    if (confidence) *confidence = bs - second;
+    return best;
+}
+
+/* research: the summed spectra, for tuning the key detection offline (keytest in main.c) */
+void keydet_dump(const KeyDet *k, FILE *f) {
+    int32_t h[4] = { k->kmin, k->nb, KD_N, k->used };
+    double fs = k->fs;
+    fwrite(h, sizeof h, 1, f); fwrite(&fs, sizeof fs, 1, f);
+    fwrite(k->acc, sizeof(float), k->nb, f); fwrite(k->acc_raw, sizeof(float), k->nb, f);
 }

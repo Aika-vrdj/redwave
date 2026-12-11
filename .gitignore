@@ -9,3 +9,9 @@ cross/lib/libSDL2.so
 .DS_Store
 ._*
 *.swp
+# private notes and logo working files (never published)
+to do redwave.txt
+art/logo/nanobanana/
+art/logo/image2svg/
+art/logo/preview-*.png
+art/skins-preview.png

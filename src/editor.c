@@ -1,5 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Grid editor: fixes one track's beat grid by hand.
  *
  * The grid is two numbers: BPM and first_beat (seconds, a bar line). Beats
@@ -33,21 +34,27 @@ static double norm_fb(double fb, double bpm) {
     return fb;
 }
 
-static void apply(double bpm, double fb, int user) {
-    Track *t = g_ed.t;
+/* set a track's grid live: the track, any deck or editor holding the same
+ * file (other Track objects), and the browser's GRID mark */
+static void grid_set(Track *t, double bpm, double fb, int user) {
     if (bpm < 40) bpm = 40; if (bpm > 300) bpm = 300;
     fb = norm_fb(fb, bpm);
     engine_lock();
     t->bpm = bpm; t->first_beat = fb;
     atomic_store(&t->analysed, 1);
-    for (int k = 0; k < 2; k++) {                    /* same file on a deck, other object */
-        Track *dt = g_eng.deck[k].track;
+    Track *other[3] = { g_eng.deck[0].track, g_eng.deck[1].track, g_ed.t };
+    for (int k = 0; k < 3; k++) {                    /* same file elsewhere, other object */
+        Track *dt = other[k];
         if (dt && dt != t && !strcmp(dt->path, t->path)) { dt->bpm = bpm; dt->first_beat = fb; atomic_store(&dt->analysed, 1); }
     }
     engine_unlock();
+    library_set_grid(t->path, bpm, user);
+}
+
+static void apply(double bpm, double fb, int user) {
+    grid_set(g_ed.t, bpm, fb, user);
     g_ed.user_grid = user;
     if (user) { g_ed.dirty = 1; g_ed.dirty_at = now_seconds(); }
-    library_set_grid(t->path, bpm, user);
 }
 
 static void save_now(void) {
@@ -273,6 +280,43 @@ void editor_snap_to_hit(void) {
     apply(t->bpm, h - k * per, 1);
     if (!g_eng.ed_playing) editor_seek(h);
     ui_toast("BEAT SNAPPED TO THE KICKS");
+}
+
+/* ---- live decks: GRID SNAP (Mixxx "beats_translate_curpos") ---------------
+ * The beat nearest the playhead moves onto it (BPM and bars stay), exactly
+ * like Y in the editor, and is saved at once as the track's .grid file.
+ * Playing: what is heard trails the rendered position by the device's
+ * buffering, about GRID_SNAP_LATENCY_BLOCKS output blocks, so the snap lands
+ * where the ear put the press, not where the engine has already got to. */
+#define GRID_SNAP_LATENCY_BLOCKS 2
+static struct { int have; char path[1024]; double bpm, fb; int user; } g_undo[2];
+
+void deck_grid_snap(int k) {
+    Deck *d = &g_eng.deck[k];
+    Track *t = d->track;
+    const char *dir = track_cache_dir();
+    if (!t || !deck_has_grid(d)) { ui_toast("DECK %c: NO BEAT GRID YET", 'A' + k); return; }
+    double p = deck_display_pos(k, now_seconds()) / t->rate;
+    if (g_eng.dev && !g_eng.offline) p -= d->ui_speed * GRID_SNAP_LATENCY_BLOCKS * g_eng.block / g_eng.rate;
+    double per = 60.0 / t->bpm, n = round((p - t->first_beat) / per), b, o;
+    g_undo[k].have = 1; snprintf(g_undo[k].path, sizeof g_undo[k].path, "%s", t->path);
+    g_undo[k].bpm = t->bpm; g_undo[k].fb = t->first_beat;
+    g_undo[k].user = grid_override_load(dir, t->path, &b, &o);
+    grid_set(t, t->bpm, p - n * per, 1);
+    grid_override_save(dir, t->path, t->bpm, t->first_beat);
+    od2_log("grid: deck %c snapped %s  %.3f BPM  first beat %.4f s (playhead %.4f s)", 'A' + k, t->title, t->bpm, t->first_beat, p);
+    ui_toast("DECK %c GRID SNAPPED", 'A' + k);
+}
+
+void deck_grid_undo(int k) {
+    Track *t = g_eng.deck[k].track;
+    if (!t || !g_undo[k].have || strcmp(g_undo[k].path, t->path)) { ui_toast("DECK %c: NOTHING TO UNDO", 'A' + k); return; }
+    grid_set(t, g_undo[k].bpm, g_undo[k].fb, g_undo[k].user);
+    if (g_undo[k].user) grid_override_save(track_cache_dir(), t->path, t->bpm, t->first_beat);
+    else grid_override_clear(track_cache_dir(), t->path);
+    g_undo[k].have = 0;
+    od2_log("grid: deck %c restored %s  first beat %.4f s", 'A' + k, t->title, t->first_beat);
+    ui_toast("DECK %c GRID RESTORED", 'A' + k);
 }
 
 void editor_revert(void) {

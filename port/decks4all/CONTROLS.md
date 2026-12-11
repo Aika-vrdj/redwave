@@ -1,9 +1,12 @@
-# decks4all — 1.0
+# Red Wave — 1.0 (a modified decks4all)
 
 Two decks on one 720x720 screen, XDJ-style. Runs on PortMaster handhelds
 and on Windows, macOS and Linux computers (see *On a computer*).
 
 By Kim Schultz · @kimschultz.jpg · kimschultz.com.br
+Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md). On Windows the
+program is `redwave.exe`; the data folder keeps the name decks4all for
+compatibility, so settings carry over.
 
 ## Screens
 Made for 720x720 (R36 Ultra, RGB30 and alike) -- there it looks exactly as
@@ -57,9 +60,11 @@ lines match across the whole screen, not only under the playhead.
 
 D-pad: ◀ ▶ crossfader (hold to slide) · ▲ ▼ waveform zoom.
 
-The two lines at the bottom of the screen always show the current mapping:
-remap a button and its hint changes too. On a computer they show keyboard
-keys after you press a key, and gamepad buttons after you press a button.
+Red Wave has no hint bar under the decks (decks4all showed the current
+mapping in two lines there): the waveforms use that space. BROWSE, Settings,
+the mapping page and the grid editor still show their button hints at the
+bottom. On a computer those show keyboard keys after you press a key, and
+gamepad buttons after you press a button.
 
 ## Hold SELECT
 | | Deck A | Deck B |
@@ -90,13 +95,19 @@ After a trick that stick does nothing until it is back in the centre, so the
 SELECT layer's tempo / volume don't move by accident.
 
 ## Settings (from BROWSE, press R2)
-A scrolling list: skin (CLASSIC / NEON / DAYLIGHT / CANDY / RETRO / BOOTH / SAKURA), frame rate (60 / 30),
+A scrolling list: skin (CLASSIC / NEON / DAYLIGHT / CANDY / RETRO / BOOTH / SAKURA / RED WAVE / MIDNIGHT / GRAPHITE), frame rate (60 / 30),
 HPF lock frequency (300–1500 Hz, default 600), master headroom (0 / -3 / -6 /
 -9 dB), key lock on new decks, pitch range (±6 / ±10 / ±16 / WIDE ±100 %),
 quantize, DSP/FPS readout, default waveform zoom, crossfader curve, and the
 four stick FX: **Deck A stick UP / DOWN, Deck B stick UP / DOWN**,
 **Play button quantization**, **BPM range** (AUTO, or one octave from
 60 - 120 up to 130 - 260 BPM: track analysis puts every BPM inside it),
+**Vinyl brake on stop** (OFF / 250 / 500 / 1000 / 2000 ms, see CDJ behaviour),
+**Controller lights** (ON / OFF: the MIDI controller's button lights, see below),
+**Send stream feeds (loopMIDI)** (OFF at every start, see below),
+**Key notation** (CAMELOT "8A" (default) / MUSICAL "Am" / OPEN KEY "1m": how
+keys are shown on the deck screen, in BROWSE and in the library window; the
+KEY column always sorts around the Camelot wheel),
 two submenus: **Button & MIDI mapping** and
 **Audio routing & headphone cue**, and **Credits** (author and libraries). D-pad
 up/down chooses, left/right changes (live), B or R2 goes back and saves to
@@ -142,10 +153,56 @@ The default is exactly the layout above.
 | B | back (saved to `data/mapping.conf`) |
 
 Extra functions with no button by default: beat jump -16, headphone cue per
-deck, EQ HI / MID / LOW kill and EQ reset per deck. MIDI-only: crossfader,
+deck, EQ HI / MID / LOW kill and EQ reset per deck, A_BRAKE / B_BRAKE
+(vinyl brake: stop slowly, even with the brake setting OFF), the key
+controls A_KEY_UP / A_KEY_DOWN / A_KEY_RESET / A_KEY_SYNC and the same for B
+(see *Musical keys*), beat jump +8 / -8 per deck (A_JUMP_FWD_8 /
+A_JUMP_BACK_8, B_...), RESET SYNC per deck (A_SYNC_RESET / B_SYNC_RESET: one
+press turns that deck's SYNC off and puts it back on the track's own BPM and
+key, tempo 0 and key shift 0; toast `DECK A: RESET -- 128.00 BPM, 8A`;
+if the other deck is synced to this one it is unsynced first and keeps its
+current tempo; a mapped MIDI tempo fader does not jump afterwards, see
+*Tempo fader pickup*), tempo +1 / -1 BPM per deck (A_BPM_UP / A_BPM_DOWN,
+B_...: the deck's BPM as it plays now moves by exactly 1.00, within the pitch
+range; toast `DECK A: 127.00 BPM`; on a deck that follows the other with SYNC,
+SYNC goes off first, as when you move its tempo fader, and the step starts
+from the BPM it was following; on the deck the other one follows, the
+follower moves along; no BPM yet: toast, nothing changes) and
+WINDOW_SWITCH (keyboard focus to the other window, like F3). MIDI-only: crossfader,
 channel volumes, 3-band EQ knobs, stick-FX amount (centre = off), tempo
 faders, headphone mix and level. Pads and keys send notes, knobs and
 faders send CCs; a CC can also work as a button (pressed above half).
+**Hot cues (MIDI or pad actions A_HOTCUE_1..8, B_...).** On an empty pad,
+a press sets the hot cue there. On a set pad: while the deck plays, a press
+jumps there and it plays on. While the deck is stopped, the deck plays from
+the hot cue only as long as you hold the pad; let go and it stops back on
+the hot cue (hold-to-preview, the same as holding CUE). Press PLAY while
+holding the pad and it keeps playing after you let go, as on a CDJ. The
+delete actions (A_HOTCUE_DEL_1..8, on SHIFT + pad on the FLX4) are
+unchanged; pressing SHIFT while you hold a pad still ends the preview when
+you let go. If the pad is deleted during its preview, letting go stops on
+the main cue. A preview cancels a quantized PLAY that was waiting for the
+other deck's beat (as CUE does): press PLAY again after it. During a pad's preview the CUE light stays dark and PLAY is lit.
+
+**Hidden in the mapping menu.** To keep the list short, actions most setups
+don't need are not listed in Settings > Button & MIDI mapping: KEY LOCK,
+HPF LOCK, tempo to 0, EQ reset (flat), beat grid undo the last snap, vinyl
+brake and key shift back to 0 (each for A and B), crossfader towards A / B
+(hold), crossfader hard A / hard B / centre, quantize on / off, Open BROWSE,
+and Browse selection up / down. They still work: on the default pad buttons,
+and from any line in `mapping.conf` (which keeps them when the app saves it).
+
+**Tempo fader pickup.** A MIDI tempo fader sets the tempo to where it is.
+When something else has moved that deck's tempo since (SYNC, TEMPO 0, RESET
+SYNC, +-1 BPM, keyboard or pad tempo, a new pitch range), the fader does
+nothing until it reaches the tempo shown: move it to that point or through
+it, and from there it works as before (on a synced deck that turns SYNC off,
+as a fader move always did). A toast says where to move it, once each time.
+At start the app cannot know where the fader is: on a stopped deck the first
+move simply takes over, on a playing deck pickup applies. Loading a track
+keeps the tempo, so the fader stays picked up. Keyboard and gamepad tempo
+controls move the tempo from where it is, so they need no pickup.
+
 Fixed so you can never lock yourself out: SELECT is the layer key, SELECT +
 START quits, and BROWSE always keeps a pad button. Deleting `mapping.conf`
 also brings the default back. USB MIDI controllers on the OTG port are found
@@ -238,6 +295,12 @@ and survive re-analysis. Edited tracks show **GRID** in the browser.
   With SYNC off, or the other deck stopped, PLAY starts at once.
 
 ## CDJ behaviour
+- PLAY while playing: with **Vinyl brake on stop** set (default 1000 ms) the
+  deck slows down like a turntable losing power, pitch dropping, and
+  pauses where it ends up. PLAY again during the brake resumes at once;
+  touching the jog wheel takes over from the brake; CUE, loading or OFF
+  stop at once as before. Now-playing counts the deck as playing until it
+  has really stopped.
 - CUE while playing: back to the cue point and stop.
 - CUE while stopped somewhere new: sets the cue there (snapped to the beat).
 - Hold CUE: plays from the cue until you let go. Press PLAY while holding to keep going.
@@ -246,9 +309,38 @@ and survive re-analysis. Edited tracks show **GRID** in the browser.
 - HPF LOCK is a fixed high-pass latched on top of the stick FX; it fades
   in and out over 15 ms, so you can punch it on the beat without clicks.
 
+## Musical keys
+- **Where the key comes from:** the track's own key tag (TKEY, any notation:
+  "Am", "A minor", "8A", "1m"); if it has none (or it is not a key), the key
+  Mixxx found (`keys_imported.tsv` in the data folder, made once by
+  `tools/import_mixxx_keys.py` from Mixxx's library, read-only); otherwise
+  decks4all works it out itself while it analyses the track (BPM and key from
+  the same pass). Tracks analysed by an older version get their key in the
+  background the next time their folder or crate is open, or when loaded.
+- **Shown** in the deck header (as it sounds now, see below), in BROWSE and
+  in the library window's KEY column, in the notation from Settings.
+- **KEY + / KEY -** (A_KEY_UP / A_KEY_DOWN, B_...): moves the deck's key one
+  semitone up / down, up to 12 either way, without changing its tempo. The
+  header shows the new key with a small "+1" next to it. With KEY LOCK on,
+  only the key shift changes the pitch. With KEY LOCK off the pitch still
+  follows the tempo fader like vinyl and the shift is added on top (as in
+  Mixxx); the header's key then includes what the tempo does to the pitch.
+- **KEY RESET** puts the shift back to 0. Loading a track also starts at 0.
+- **KEY SYNC** shifts this deck into the other deck's key, or into its
+  relative major / minor (same Camelot number), whichever is the smallest
+  shift (at most 6 semitones). If a deck has no key: "KEY SYNC: no key for
+  deck A" and nothing changes. On a controller its light is on whenever the
+  two decks are in key (same key or relative), shifted or not.
+- Changing the key fades over about 12 ms, so it never clicks.
+
 ## On a computer (Windows, macOS, Linux)
 - **Window:** it opens as a 720x720 window. Resize it as you like, and
   press **F11** for fullscreen. `--size 1280x720` picks the layout shape.
+  The deck window opens where and as big as it was when you last moved or
+  resized it (not fullscreen or maximized; saved in `settings.conf`), so
+  every show starts with the same layout. If that place is no longer on a
+  screen (a monitor was unplugged), it opens centred. `--size` and
+  fullscreen start as before.
 - **Music:** comes from your Music folder. Drop another folder (or a track
   in it) onto the window to switch, and the app remembers it. You can also
   start it with the folder as the argument.
@@ -265,15 +357,168 @@ and survive re-analysis. Edited tracks show **GRID** in the browser.
   | S | X | Z / M | L3 / R3 |
   | A | Y | arrows | D-pad |
   | Enter | START | Left Shift | SELECT |
-  | F11 | fullscreen | Esc | quit |
+  | F11 | fullscreen | Esc | back (never quits) |
+  | F2 | helper window on / off | F3 | focus to the other window |
+  | Ctrl+F | search in the helper window | | |
+
+  **Esc** only backs out, one step per press: a MIDI learn or button
+  assignment that is waiting, a Settings page (mapping, audio routing,
+  credits), Settings, the grid editor, BROWSE. With nothing open it does
+  nothing (the first time, a toast says so): a stray key must never end a
+  live set. To quit, close the deck window (its X) or press SELECT + START
+  on a gamepad. In the helper window Esc closes its menu or question, or
+  clears the search; closing the helper window only hides it.
 
   The sticks (jog, stick FX) need a gamepad or a MIDI controller.
 - **MIDI controllers:** plug one in, then map it in Settings > Button & MIDI
   mapping (MIDI learn).
-- **Where settings live:** settings, mapping, the analysis cache and
+- **Controller lights:** a button learned on a MIDI note lights up on the
+  controller (Windows and Linux): PLAY while playing (blinking during the
+  vinyl brake), CUE on the cue point (blinking when paused elsewhere), SYNC,
+  LOOP and loop x2 / ÷2, KEY LOCK, HPF LOCK, headphone cue, EQ kills,
+  QUANTIZE, LOAD (track on the deck), hot cues that are set (the SHIFT delete
+  pads show the same), sampler pads that hold a sample (blinking while it
+  plays) and the selected sampler bank. Pads learned in other modes light on
+  their own notes. Turn it off in Settings > Controller lights.
+  - **Pioneer DDJ-FLX4** extras: channel level meters, the sampler bank on
+    pads 1-4 of sampler mode (for 1.5 s after a bank change when those pads
+    are sampler pads too), loop IN / OUT and RELOOP lights, SHIFT + PLAY / CUE
+    lights, the track-loaded jog animation, the keep-alive it needs, and
+    every light off when the app quits. The pad-mode buttons (HOT CUE,
+    BEAT JUMP, SAMPLER, ... and their SHIFT modes) never get a light, even
+    when an action is learned on them: on the FLX4 that would switch the mode.
+    Pressing one is answered at once, the way the FLX4 expects from its host,
+    so the pads switch modes as usual (also with Controller lights OFF).
+  - Virtual ports (loopMIDI, Mixxx's ports, MIDI Through, the four stream
+    feed ports, and the user's own loopMIDI ports listed in `midi_ignore`)
+    are never opened on their own, and never get lights: set `OD2_MIDI_DEV` to a part of a port's
+    name to use it as an input (never one of the four feed ports:
+    Red Wave only sends to those). Lights go to the FLX4, or to the device that
+    `OD2_MIDI_DEV` names.
+  - `midi_ignore` (in `settings.conf`, no menu): your own virtual ports, which
+    can have any name, as parts of their names separated by `;` (up to 16,
+    any case), for example `midi_ignore = My Lights;Drum Pads`. Empty by
+    default. Edit it while Red Wave is closed; the app keeps it when it saves.
+- **Helper window ("Red Wave - library"):** a second, resizable window
+  that opens beside the deck window. It lists the songs of the browser's
+  folder or of a crate, so you can pick tracks without opening BROWSE; it
+  shares the selection with BROWSE. **F2** (or the HELPER_TOGGLE MIDI
+  action) shows / hides it; its close button only hides it, closing the
+  deck window quits. **F3** (in either window, or the WINDOW_SWITCH MIDI
+  action) moves the keyboard focus to the other window, showing the
+  helper if it was hidden; **Ctrl+F** in the deck window jumps to the
+  helper's song list, ready to type a search. The pin in its corner keeps it on top. Its place,
+  size, on / off and pin are remembered.
+  - Columns: a green dot for tracks that went ON AIR this session (their
+    title is dimmed), **A** / **B** for tracks on a deck, artist, title,
+    BPM ("..." while being analysed), key, length. A narrow window drops
+    key, then length, then BPM.
+  - Mouse: wheel scrolls, click selects, double-click opens a folder or
+    the up row, and the small **A** / **B** buttons on the selected row
+    load it (a playing deck is never replaced). **Ctrl**-click marks more
+    tracks, **Shift**-click marks a range.
+  - **Sorting:** click a column title (ARTIST, TITLE, BPM, KEY, TIME): once
+    A-Z / low-high, again Z-A / high-low, a third time back to the folder's
+    own order. An arrow shows the sorted column. Folders stay on top, tracks
+    still being analysed (or without a value) go last, ties go by artist and
+    title. KEY follows the Camelot wheel (1A, 1B, 2A ... 12B; Open Key and
+    keys like Am or F#m are placed on it too). The browse knob, Up / Down
+    and LOAD follow the order you see, the selection stays on its track,
+    and the sort is remembered.
+  - **Crates** (like Mixxx's): pools of songs that can live in any folder or
+    drive. The sidebar lists **FOLDERS**, your crates A-Z with their counts,
+    and **+ New crate** (type a name, Enter). Right-click a crate to rename
+    or delete it (deleting asks first and removes only the crate, never the
+    songs). Drag the sidebar's edge to resize it, « hides it, » brings it
+    back; in a window narrower than 420 px it becomes a dropdown above the
+    list. The crate you had open is open again at the next start.
+    - Add songs: drag a track (or the marked ones) onto a crate (a label
+      follows the mouse, the crate under it lights up), or right-click >
+      **Add to crate >**. Files or folders dragged from Explorer onto a crate
+      (or onto the list while a crate is open) are added too, folders with
+      everything inside (up to 5000 files at a time).
+    - In a crate: **Delete** (or right-click > Remove from crate) takes the
+      selected / marked tracks out, **Ctrl+Z** puts them back. Songs whose
+      file is gone (a moved file, an unplugged drive) are dimmed, marked
+      **missing** and are not loaded. **Backspace** with an empty search or
+      BROWSE_BACK returns to FOLDERS.
+    - Crates are plain playlist files, `crates\<name>.m3u8` in the settings
+      folder below. `tools/import_mixxx_crates.py --out <folder>` turns
+      Mixxx's crates and playlists into such files (it only reads Mixxx's
+      database; `--dry-run` shows what it would write).
+  - Keys (while it has the focus; they never reach the deck shortcuts):
+    type to search artist and title, Backspace edits, **Esc** clears the
+    search (it never quits from here), Up / Down move, Page Up / Down,
+    Home / End, Enter opens a folder, **Tab** switches SONGS / SAMPLES.
+  - **SAMPLES** shows the 16 pads of the current sampler bank (a pad
+    lights while it plays; click one to fire it, click BANK for the next
+    bank). Map VIEW_SAMPLES / VIEW_SONGS to your controller's pad-mode
+    buttons and the window follows the pad mode.
+  - Browsing from a controller (Button & MIDI mapping): BROWSE_SCROLL (the
+    rotary browse knob; two's-complement CC, 1 = down, 127 = up),
+    BROWSE_UP / BROWSE_DOWN, BROWSE_ENTER (open a folder), BROWSE_BACK
+    (parent folder), LOAD_A / LOAD_B, CRATE_SCROLL (a second rotary knob
+    or SHIFT + the browse knob: steps through FOLDERS and the crates; the
+    one you stop on opens after a short rest), CRATE_NEXT / CRATE_PREV
+    (buttons, the same way). They work with the
+    window hidden too (a toast shows the crate). On the DDJ-FLX4, SHIFT +
+    browse knob sends CC 0x64 on channel 7; in `mapping.conf`:
+    `midi cc 7 100 CRATE_SCROLL`.
+- **Where settings live:** settings, mapping, crates, the analysis cache and
   `log.txt` are in `%APPDATA%\decks4all` (Windows),
   `~/Library/Application Support/decks4all` (macOS) or
   `~/.local/share/decks4all` (Linux).
+
+## Send stream feeds (loopMIDI) (Settings, Windows)
+Stream overlays and lights that read loopMIDI (a BPM display, sampler
+triggers, a HUD of the knobs, a light show) can listen to four loopMIDI
+ports. With this setting ON, Red Wave sends deck state to them, compatible
+with the Mixxx controller scripts that send the same messages, so those tools
+work with either app. It is **OFF at every
+start and never saved**: turn it on each session, on purpose. Only one app
+may send to the ports at a time. One press of LEFT / RIGHT toggles it (holding does not
+repeat).
+
+- The four ports must exist in loopMIDI with these names (a name that
+  contains them also works): `RedWave BPM`, `RedWave Samplers`,
+  `RedWave HUD`, `RedWave Lights`. Red Wave only ever *sends* to them; it
+  never listens to them and never offers them as a controller.
+- Port names can be changed in settings.conf (feed_port_bpm,
+  feed_port_samplers, feed_port_hud, feed_port_lights), for example
+  `feed_port_bpm = My BPM Port`. No menu: edit the file while Red Wave is
+  closed (a change applies at the next start); an empty value means the
+  default name. Whatever the names, those four ports are never used as the
+  controller and never get lights.
+- Give the four ports names that do not contain one another (not `RedWave`
+  next to `RedWave Samplers`): a port whose name contains a feed name counts
+  as that feed port. Red Wave never opens a port named exactly as another
+  feed for the wrong feed, but distinct names keep it simple.
+- A name shorter than 4 characters, or the name of a known controller (such
+  as `FLX4`), is ignored with a note in the log, and the default name is used.
+  A feed never sends to a known controller, and a controller is never refused
+  because of a feed name.
+- A port that is missing is named once in a toast ("Feed port X not
+  found"); Red Wave keeps trying every 5 s quietly and starts sending as soon
+  as it appears. Nothing else is affected.
+- Turning it OFF (or quitting) first sends "nothing on air": BPM 0, deck 0,
+  and both decks stopped on the HUD.
+- On air = the loudest playing deck with its channel fader at least 10 %
+  up (the crossfader is not counted, as in the Mixxx scripts).
+- In the table, each port is named by its default name.
+
+| Port (loopMIDI) | Channel | Message | Meaning |
+|---|---|---|---|
+| RedWave BPM | 1 | CC20 / CC52 | BPM x 10 as 14 bits (MSB, then LSB), the loudest playing deck; 0 = nothing playing |
+| RedWave BPM | 1 | CC22 / CC54 | length of the track on air in whole seconds, 14 bits (MSB, then LSB) |
+| RedWave BPM | 1 | CC21 | deck on air: 1 = A, 2 = B, 0 = none (sent last: it commits the pair) |
+| RedWave Samplers | 1 | note on 1-64 | a sampler pad starts (velocity 127; 0 when it stops): bank 1 pads 1-16 = notes 1-16, bank 2 = 17-32, bank 3 = 33-48, bank 4 = 49-64 |
+| RedWave HUD | 1 = A, 2 = B | CC1 | filter knob, 64 = centre (off), 0 = full low-pass, 127 = full high-pass |
+| RedWave HUD | 1 = A, 2 = B | CC2 / CC3 / CC4 | EQ low / mid / high, 64 = flat, 0 = kill, 127 = full boost |
+| RedWave HUD | 1 = A, 2 = B | CC5 | trim, 64 = 0 dB |
+| RedWave HUD | 1 = A, 2 = B | CC6 | play: 127 playing, 0 stopped |
+| RedWave Lights | 1 | note 36 on, then off | a beat of the deck on air |
+| RedWave Lights | 1 | note 37 on, then off | a new song: a deck has been on air for 1.5 s |
+| RedWave Lights | 1 | CC21 | deck on air (after those 1.5 s): 1 = A, 2 = B, 0 = none |
 
 ## Performance notes
 When nothing plays and nothing is touched for 2 s the screen drops to ~15
@@ -284,9 +529,8 @@ answer at once.) All text is drawn in one GPU batch, and the key
 lock search runs on NEON (about half the audio CPU of 0.2).
 
 ## If something is wrong
-Found a bug? Please tell me on Instagram, **@kimschultz.jpg**. I'd love to
-hear about it. Say what you were doing and, if you can, send the `log.txt`
-from this folder. Thank you!
+Found a bug? Please open an issue on the Red Wave GitHub repo. Say what you
+were doing and, if you can, attach the `log.txt` from this folder. Thank you!
 
 `log.txt` next to this file has everything: audio driver and rate, pad
 name, analysis results, `[mem]` and `status` lines every 15 s.

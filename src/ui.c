@@ -1,16 +1,18 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Drawing: the 720x720 two-deck screen and the browser.
  *
  *   0  .. 74   deck A header      title, artist, pills, time, BPM, tempo
  *   76 .. 108  deck A overview    whole track
- *   112.. 262  deck A waveform    scrolling, beat grid, cue, loop
- *   264.. 290  phase meter        beat-in-bar for both, phase offset
- *   292.. 442  deck B waveform
- *   446.. 478  deck B overview
- *   480.. 554  deck B header
- *   558.. 674  mixer              volumes, VU, filters, crossfader
- *   676.. 720  hints              change while SELECT is held
+ *   112.. 285  deck A waveform    scrolling, beat grid, cue, loop
+ *   287.. 313  phase meter        beat-in-bar for both, phase offset
+ *   315.. 488  deck B waveform
+ *   492.. 524  deck B overview
+ *   526.. 600  deck B header
+ *   604.. 720  mixer              volumes, VU, filters, crossfader
+ * Red Wave: no hint bar under the decks (it was 676 .. 720 in decks4all);
+ * the waveforms got its height. BROWSE, Settings and the editor keep theirs.
  */
 #include "od2.h"
 #include "../third_party/stb_truetype.h"
@@ -25,7 +27,7 @@ extern const unsigned char font_semibold[], font_bold[];
 extern const size_t font_semibold_len, font_bold_len;
 
 /* ---- palette ----------------------------------------------------------- */
-typedef struct { Uint8 r, g, b, a; } Col;
+typedef UiCol Col;
 typedef struct {
     Col bg, panel, line, text, dim, faint, deck[2], wlow, wmid, whigh, cue, loop, bar, good, mt, sel, hpf;
 } Skin;
@@ -59,9 +61,22 @@ static const Skin SKINS[NSKINS] = {
     { C(250,240,244), C(255,250,252), C(236,204,220), C(52,18,40), C(128,84,108), C(196,156,178),
       { C(226,46,134), C(132,84,214) }, C(150,18,88), C(236,82,152), C(176,126,232),
       C(236,96,40), C(204,136,0), C(214,28,92), C(18,150,92), C(206,36,112), C(250,212,230), C(0,140,150) },
+    /* RED WAVE (Red Wave): black and red like the logo -- crimson deck A, foam-white deck B,
+     * deep red / red / foam waveform */
+    { C(4,3,4), C(16,10,12), C(58,24,30), C(246,239,230), C(176,138,140), C(98,62,68),
+      { C(232,44,68), C(244,232,220) }, C(142,16,32), C(232,44,68), C(255,226,214),
+      C(255,107,107), C(255,196,90), C(255,40,64), C(90,210,130), C(232,44,68), C(64,16,26), C(255,150,120) },
+    /* MIDNIGHT (Red Wave): deep ink blue, ice-blue and violet decks, navy / sky / white waveform */
+    { C(4,6,14), C(12,16,30), C(34,44,72), C(232,238,250), C(140,152,186), C(74,84,118),
+      { C(80,170,255), C(176,120,255) }, C(36,72,200), C(90,180,255), C(236,244,255),
+      C(255,150,60), C(255,214,90), C(255,70,90), C(70,220,160), C(240,70,100), C(28,40,80), C(90,230,220) },
+    /* GRAPHITE (Red Wave): neutral soft charcoal for long sets, muted gold and steel decks */
+    { C(18,18,20), C(28,28,31), C(56,56,62), C(228,228,232), C(150,150,158), C(92,92,100),
+      { C(236,190,90), C(130,180,220) }, C(110,110,122), C(200,170,110), C(236,236,240),
+      C(236,150,70), C(230,210,120), C(220,80,70), C(110,200,120), C(220,80,80), C(54,54,64), C(120,200,200) },
 };
 #undef C
-const char *SKIN_NAMES[NSKINS] = { "CLASSIC", "NEON", "DAYLIGHT", "CANDY", "RETRO", "BOOTH", "SAKURA" };
+const char *SKIN_NAMES[NSKINS] = { "CLASSIC", "NEON", "DAYLIGHT", "CANDY", "RETRO", "BOOTH", "SAKURA", "RED WAVE", "MIDNIGHT", "GRAPHITE" };
 static Col BG, PANEL, LINE, TEXT, DIM, FAINT, DECKC[2], W_LOW, W_MID, W_HIGH, CUEC, LOOPC, BARC, GOOD, MTC, SELC, HPFC;
 static int g_skin = -1, g_skin_gen;
 
@@ -115,7 +130,7 @@ static SDL_Texture *g_atlas;
 #define RING_MAX 4096           /* wide layouts: 2 x width + 3 columns at +100 % */
 static int g_ring = 2048, g_wave_h = 150, g_edwave_h = 270, g_dw = 228;
 #define RING      g_ring
-#define WAVE_H    g_wave_h       /* deck waveforms: (height - 420) / 2, 150 at 720 */
+#define WAVE_H    g_wave_h       /* deck waveforms: (height - 374) / 2, 173 at 720 (no hint bar) */
 #define ED_WAVE_H g_edwave_h     /* grid editor: 270 + (height - 720) */
 #define OVMAX 1904               /* overview strips are width - 16 (704 at 720) */
 #define OVW   (SCREEN_W - 16)
@@ -127,18 +142,15 @@ static int size_idx(int px) {
 
 static void textures_reset(void);
 
-int ui_init(SDL_Renderer *r) {
-    R = r;
-    g_ring = SCREEN_W * 2 + 3 <= 2048 ? 2048 : RING_MAX;
-    g_wave_h = (SCREEN_H - 420) / 2;
-    g_edwave_h = 270 + (SCREEN_H - 720);
-    g_dw = (SCREEN_W - 36) / 3;
-    if (g_ui.zoom <= 0) g_ui.zoom = 6.f;
-    if (g_skin < 0) ui_apply_skin(0);
-    textures_reset();
+/* The glyph atlas: packed once (the metrics in g_fs are the same for every
+ * renderer), then turned into a texture for each renderer that draws text --
+ * the deck window, the screenshot renderer and the helper window. */
+static unsigned char *g_font_bmp;            /* ATLAS x ATLAS coverage, kept after the first pack */
+static unsigned char *font_bitmap(void) {
+    if (g_font_bmp) return g_font_bmp;
     unsigned char *bmp = calloc(ATLAS * ATLAS, 1);
     stbtt_pack_context pc;
-    if (!stbtt_PackBegin(&pc, bmp, ATLAS, ATLAS, 0, 1, NULL)) return -1;
+    if (!bmp || !stbtt_PackBegin(&pc, bmp, ATLAS, ATLAS, 0, 1, NULL)) { free(bmp); return NULL; }
     stbtt_PackSetOversampling(&pc, 2, 1);
     const unsigned char *data[NFONTS] = { font_semibold, font_bold };
     for (int f = 0; f < NFONTS; f++) {
@@ -160,15 +172,33 @@ int ui_init(SDL_Renderer *r) {
         }
     }
     stbtt_PackEnd(&pc);
+    return g_font_bmp = bmp;
+}
+
+SDL_Texture *ui_atlas_create(SDL_Renderer *r) {
+    const unsigned char *bmp = font_bitmap();
+    if (!bmp) return NULL;
     Uint32 *px = malloc(ATLAS * ATLAS * 4);
+    if (!px) return NULL;
     for (int i = 0; i < ATLAS * ATLAS; i++) px[i] = ((Uint32)bmp[i] << 24) | 0xFFFFFF;
-    free(bmp);
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
-    g_atlas = SDL_CreateTexture(R, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, ATLAS, ATLAS);
-    if (!g_atlas) { free(px); return -1; }
-    SDL_UpdateTexture(g_atlas, NULL, px, ATLAS * 4);
-    SDL_SetTextureBlendMode(g_atlas, SDL_BLENDMODE_BLEND);
+    SDL_Texture *t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, ATLAS, ATLAS);
+    if (t) { SDL_UpdateTexture(t, NULL, px, ATLAS * 4); SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND); }
     free(px);
+    return t;
+}
+
+int ui_init(SDL_Renderer *r) {
+    R = r;
+    g_ring = SCREEN_W * 2 + 3 <= 2048 ? 2048 : RING_MAX;
+    g_wave_h = (SCREEN_H - 374) / 2;                 /* Red Wave: the 46 px of the deck hint bar go to the waveforms */
+    g_edwave_h = 270 + (SCREEN_H - 720);
+    g_dw = (SCREEN_W - 36) / 3;
+    if (g_ui.zoom <= 0) g_ui.zoom = 6.f;
+    if (g_skin < 0) ui_apply_skin(0);
+    textures_reset();
+    g_atlas = ui_atlas_create(R);
+    if (!g_atlas) return -1;
     SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
     return 0;
 }
@@ -484,7 +514,17 @@ static void draw_header(const Deck *d, int y0) {
         else snprintf(b, sizeof b, "LOOP %g", d->loop_beats);
         px += pill(px, py, b, LOOPC, BG);
     }
-    if (t->key[0]) px += pill(px, py, t->key, LINE, TEXT);
+    {                                                   /* key: as it sounds now (shift, and the tempo without key lock) */
+        int ek = deck_key_effective(d);
+        if (ek) {
+            px += pill(px, py, key_text(ek), LINE, TEXT);
+            if (d->key_shift) {
+                snprintf(b, sizeof b, "%+d", d->key_shift);
+                text(F_BOLD, 13, px - 3, py + 1, dc, b);
+                px += text_w(F_BOLD, 13, b) + 4;
+            }
+        } else if (t->key[0]) px += pill(px, py, t->key, LINE, TEXT);   /* a tag that is no key */
+    }
     if (st == 0) px += pill(px, py, "LOADING", LINE, DIM);
     else if (an == 0) px += pill(px, py, "ANALYSING", LINE, DIM);
     else if (an < 0) px += pill(px, py, "NO GRID", LINE, DIM);
@@ -546,6 +586,12 @@ static double overview_strip(int slot, const Track *t, double len, int y0) {
     return len;
 }
 
+/* hot cue colours (fixed, like the pads of most controllers) */
+static const Col HOTC[8] = {
+    { 230, 60, 60, 255 }, { 245, 150, 40, 255 }, { 240, 215, 50, 255 }, { 90, 210, 90, 255 },
+    { 60, 200, 210, 255 }, { 70, 120, 240, 255 }, { 160, 90, 230, 255 }, { 235, 90, 180, 255 },
+};
+
 static void draw_overview(const Deck *d, int y0) {
     const int x0 = 8, h = 32;
     const Track *t = d->track;
@@ -566,6 +612,10 @@ static void draw_overview(const Deck *d, int y0) {
     }
     int cx = x0 + (int)(d->cue / t->rate / len * o->ov_w);
     tri(cx - 4, y0, cx + 4, y0, cx, y0 + 6, CUEC);
+    for (int i = 0; i < 8; i++) if (t->hotcue[i] >= 0) {          /* hot cues: small ticks at the bottom */
+        int hx = x0 + (int)(t->hotcue[i] / len * o->ov_w);
+        col(HOTC[i]); fill(hx - 1, y0 + h - 7, 3, 7);
+    }
     col(TEXT); fill(x0 + play_x - 1, y0, 2, h);
 }
 
@@ -613,6 +663,16 @@ static void draw_wave(const Deck *d, int y0, int h) {
     if (qx > -8 && qx < SCREEN_W + 8) {
         col(CUEC); vline(qx, y0, y0 + h);
         tri(qx - 6, y0, qx + 6, y0, qx, y0 + 9, CUEC);
+    }
+    /* hot cues: a thin line and a numbered tab at the bottom */
+    for (int i = 0; i < 8; i++) {
+        if (t->hotcue[i] < 0) continue;
+        int hx = cx + (int)lround((t->hotcue[i] - pos) * pps);
+        if (hx < -16 || hx > SCREEN_W + 2) continue;
+        char nb[2] = { (char)('1' + i), 0 };
+        cola(HOTC[i], 150); vline(hx, y0, y0 + h);
+        col(HOTC[i]); fill(hx, y0 + h - 15, 12, 15);
+        text_c(F_BOLD, 13, hx + 6.f, y0 + h - 16, BG, nb);
     }
     /* playhead */
     col(TEXT); fill(cx - 1, y0, 2, h);
@@ -745,6 +805,11 @@ static void draw_mixer(int y0) {
         /* labels */
         int lx = left ? o_lab : SCREEN_W - o_lab;
         snprintf(b, sizeof b, "CH %c  %d%%", 'A' + k, (int)lroundf(d->volume * 100));
+        if (fabsf(d->trim - 0.5f) > 0.004f) {             /* TRIM, only when moved off 0 dB */
+            float tg = trim_gain(d->trim);
+            if (tg <= 0) snprintf(b + strlen(b), sizeof b - strlen(b), "  TRIM OFF");
+            else snprintf(b + strlen(b), sizeof b - strlen(b), "  TRIM %+.1f", 20 * log10f(tg));
+        }
         if (left) text(F_SEMI, 15, lx, ty, dc, b); else text_r(F_SEMI, 15, lx, ty, dc, b);
         int live = fx_label(b, sizeof b, k, d->fx_amt);
         Col fc = live ? TEXT : FAINT;
@@ -765,6 +830,8 @@ static void draw_mixer(int y0) {
     snprintf(b, sizeof b, "CROSSFADER \xC2\xB7 %s", XCURVE_NAMES[g_eng.xcurve]);
     text_c(F_SEMI, 13, SCREEN_W / 2, y0 + 8, FAINT, b);
     snprintf(b, sizeof b, "QUANTIZE %s", g_eng.quantize ? "ON" : "OFF");
+    if (atomic_load(&g_smp_loaded) > 0)              /* only with samples, so the screen is unchanged without */
+        snprintf(b + strlen(b), sizeof b - strlen(b), "  \xC2\xB7  BANK %d", g_smp_bank + 1);
     text_c(F_SEMI, 13, SCREEN_W / 2, y0 + 26, g_eng.quantize ? DIM : FAINT, b);
     col(BG); fill(xx, xy - 3, xw, 6);
     col(FAINT); vline(xx + xw / 2, xy - 8, xy + 8);
@@ -835,6 +902,9 @@ static const struct { int a; const char *name; int extra; } HINT_DECK[] = {
     { ACT_A_HPF, "HPF lock", 0 }, { ACT_A_PFL, "phones", 0 }, { ACT_A_KILL_HI, "kill HI", 0 },
     { ACT_A_KILL_MID, "kill MID", 0 }, { ACT_A_KILL_LOW, "kill LOW", 0 }, { ACT_A_EQ_RESET, "EQ flat", 0 },
     { ACT_A_TEMPO0, "tempo 0", 1 }, { ACT_A_JUMP_FWD, "+16", 1 }, { ACT_A_JUMP_BACK, "-16", 1 },
+    { ACT_A_KEY_UP, "key +", 1 }, { ACT_A_KEY_DOWN, "key -", 1 }, { ACT_A_KEY_RESET, "key 0", 1 }, { ACT_A_KEY_SYNC, "key sync", 1 },
+    { ACT_A_JUMP_FWD_8, "+8", 1 }, { ACT_A_JUMP_BACK_8, "-8", 1 }, { ACT_A_SYNC_RESET, "reset sync", 1 },
+    { ACT_A_BPM_UP, "tempo +1 BPM", 1 }, { ACT_A_BPM_DOWN, "-1 BPM", 1 },
 };
 /* deck-less functions: pairs share a name, singles carry their own */
 static const struct { int a1, a2; const char *pair, *n1, *n2; } HINT_GLOB[] = {
@@ -843,6 +913,9 @@ static const struct { int a1, a2; const char *pair, *n1, *n2; } HINT_GLOB[] = {
     { ACT_XF_CENTRE, 0, NULL, "centre", NULL },
     { ACT_ZOOM_IN, ACT_ZOOM_OUT, "zoom", "zoom +", "zoom -" },
     { ACT_QUANTIZE, 0, NULL, "quantize", NULL },
+    { ACT_SMP_BANK_PREV, ACT_SMP_BANK_NEXT, "bank", "bank -", "bank +" },
+    { ACT_SMP_STOP_ALL, 0, NULL, "samples off", NULL },
+    { ACT_CRATE_PREV, ACT_CRATE_NEXT, "crate", "crate -", "crate +" },
 };
 
 static int btn_for(int layer, int act) {           /* first button with this action, -1 none */
@@ -963,14 +1036,23 @@ static void draw_browser(void) {
     text(F_BOLD, 24, 14, 10, TEXT, "BROWSE");
     char b[256];
     int pending = 0;
-    for (int i = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK && g_lib.e[i].state == 0) pending++;
+    for (int i = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK && g_lib.e[i].state == 0 && !g_lib.e[i].missing) pending++;
     char nd[40] = "";
     if (g_lib.ndirs) snprintf(nd, sizeof nd, "%d folder%s \xC2\xB7 ", g_lib.ndirs, g_lib.ndirs == 1 ? "" : "s");
     if (pending && !atomic_load(&g_lib.done)) snprintf(b, sizeof b, "%s%d tracks \xC2\xB7 analysing %d", nd, g_lib.ntracks, pending);
+    else if (g_lib.nmissing) snprintf(b, sizeof b, "%d tracks \xC2\xB7 %d missing", g_lib.ntracks, g_lib.nmissing);
     else snprintf(b, sizeof b, "%s%d tracks", nd, g_lib.ntracks);
     text_r(F_SEMI, 17, SCREEN_W - 14, 8, DIM, b);
-    text_fit(F_SEMI, 13, 120, 30, SCREEN_W - 134, FAINT, g_lib.root[0] ? g_lib.root : "all drives");
+    int list = g_lib.src == LIBSRC_LIST;                 /* a crate: its name instead of a folder */
+    if (list) { char cn[300]; snprintf(cn, sizeof cn, "CRATE  %.250s", g_lib.src_name); text_fit(F_SEMI, 13, 120, 30, SCREEN_W - 134, FAINT, cn); }
+    else text_fit(F_SEMI, 13, 120, 30, SCREEN_W - 134, FAINT, g_lib.root[0] ? g_lib.root : "all drives");
 
+    if (g_lib.n == 0 && list) {
+        text_c(F_SEMI, 20, SCREEN_W / 2, SCREEN_H / 2 - 80, TEXT, "This crate is empty");
+        text_c(F_SEMI, 15, SCREEN_W / 2, SCREEN_H / 2 - 46, DIM, "Add songs in the library window (F2)");
+        draw_hints(SCREEN_H - 44);
+        return;
+    }
     if (g_lib.n == 0) {
         text_c(F_SEMI, 20, SCREEN_W / 2, SCREEN_H / 2 - 80, TEXT, "No music found");
         snprintf(b, sizeof b, "Copy MP3, FLAC or WAV files into %s", g_lib.root[0] ? g_lib.root : "a folder");
@@ -1003,10 +1085,16 @@ static void draw_browser(void) {
             if (e->artist[0]) text_fit(F_SEMI, 15, 62, y + 28, SCREEN_W - 90, DIM, e->artist);
             continue;
         }
+        if (e->missing) {                                /* a crate's track that is not on disk */
+            text_fit(F_SEMI, 20, 62, y + 4, SCREEN_W - 200, FAINT, e->title);
+            text_fit(F_SEMI, 15, 62, y + 28, SCREEN_W - 200, FAINT, e->artist);
+            text_r(F_BOLD, 15, SCREEN_W - 20, y + 8, CUEC, "MISSING");
+            continue;
+        }
         /* loaded markers */
         for (int k = 0; k < 2; k++) {
             const Deck *d = &g_eng.deck[k];
-            if (d->track && !strcmp(d->track->path, e->path)) {
+            if (d->track && path_same(d->track->path, e->path)) {
                 int bx = 10 + k * 24;
                 col(DECKC[k]); fill(bx, y + 13, 20, 22);
                 char L[2] = { (char)('A' + k), 0 };
@@ -1022,8 +1110,9 @@ static void draw_browser(void) {
             snprintf(b, sizeof b, "%d:%02d", (int)(e->duration / 60), (int)e->duration % 60);
             text_r(F_SEMI, 15, SCREEN_W - 20, y + 30, DIM, b);
         }
-        if (e->key[0]) text_r(F_SEMI, 15, SCREEN_W - 74, y + 30, DIM, e->key);
-        if (e->user_grid) { float gx = SCREEN_W - 122 - (e->key[0] ? text_w(F_SEMI, 15, e->key) + 8 : 0); text_r(F_BOLD, 13, gx, y + 31, HPFC, "GRID"); }
+        const char *ks = e->key_id ? key_text(e->key_id) : e->key;
+        if (ks[0]) text_r(F_SEMI, 15, SCREEN_W - 74, y + 30, DIM, ks);
+        if (e->user_grid) { float gx = SCREEN_W - 122 - (ks[0] ? text_w(F_SEMI, 15, ks) + 8 : 0); text_r(F_BOLD, 13, gx, y + 31, HPFC, "GRID"); }
     }
     /* scrollbar */
     if (g_lib.n > rows) {
@@ -1265,10 +1354,12 @@ static void draw_mapping(void) {
     text_r(F_SEMI, 13, SCREEN_W - 200, 50, FAINT, "PAD BUTTON");
     text_r(F_SEMI, 13, SCREEN_W - 20, 50, FAINT, "MIDI");
     const int top = 78, row_h = 42, hint_y = SCREEN_H - 44, bottom = hint_y - 20;
-    int rows = (bottom - top) / row_h; if (rows > NACT) rows = NACT;
-    list_window(g_ui.sub_sel, NACT, rows, &g_ui.sub_scroll);
+    /* rows, not actions: hidden actions (action_hidden) are left out of the list */
+    const int nrow = mapping_menu_rows(), selrow = mapping_menu_row(g_ui.sub_sel);
+    int rows = (bottom - top) / row_h; if (rows > nrow) rows = nrow;
+    list_window(selrow, nrow, rows, &g_ui.sub_scroll);
     for (int r = 0; r < rows; r++) {
-        int a = g_ui.sub_scroll + r, y = top + r * row_h, sel = a == g_ui.sub_sel;
+        int a = mapping_menu_act(g_ui.sub_scroll + r), y = top + r * row_h, sel = g_ui.sub_scroll + r == selrow;
         if (sel) { col(SELC); fill(0, y, SCREEN_W - 8, row_h - 3); col(TEXT); fill(0, y, 4, row_h - 3); }
         else { col(PANEL); fill(0, y + row_h - 3, SCREEN_W - 8, 1); }
         int ty = y + (row_h - 3 - 20) / 2;
@@ -1288,8 +1379,8 @@ static void draw_mapping(void) {
         midi_bind_text(&g_midi_map[a], mb, sizeof mb);
         text_r(F_SEMI, 15, SCREEN_W - 20, ty + 1, g_midi_map[a].type ? TEXT : FAINT, mb);
     }
-    scrollbar(top, rows, row_h, NACT, g_ui.sub_scroll);
-    snprintf(b, sizeof b, "%d / %d   \xC2\xB7   saved to data/mapping.conf   \xC2\xB7   SELECT + START always quits", g_ui.sub_sel + 1, NACT);
+    scrollbar(top, rows, row_h, nrow, g_ui.sub_scroll);
+    snprintf(b, sizeof b, "%d / %d   \xC2\xB7   saved to data/mapping.conf   \xC2\xB7   SELECT + START always quits", selrow + 1, nrow);
     text_c(F_SEMI, 13, SCREEN_W / 2, bottom + 2, FAINT, b);
     /* waiting for a button / a MIDI control */
     int learn = mapping_midi_learning();
@@ -1366,13 +1457,20 @@ static void draw_audio(void) {
 }
 
 /* ---- credits (Settings > Credits) ----------------------------------------------
- * One entry per line: 'H' heading, 'T' title line, 'L' library name, 'D' detail.
+ * One entry per line: 'H' heading, 'T' title line, 'L' library name, 'D' detail,
+ * 'M' a notice line (bright, shrinks to fit).
  * Keep this list in step with THIRD_PARTY.md when a library is added. */
 static const char *const CREDITS[] = {
-    "Tdecks4all " OD2_VERSION,
-    "DTwo-deck DJ player for handhelds and computers",
+    "T" APP_NAME " " OD2_VERSION,
+    "DTwo-deck DJ app for live streaming, built on decks4all",
     "H",
-    "HCREATED BY",
+    "HMODIFIED VERSION",
+    "M" APP_NAME " -- a modified version of decks4all by Kim Schultz (kimschultz.com.br)",
+    "MModified by Aika, 2026",
+    "DLicence: GPL-3.0-or-later (see LICENSE)  \xC2\xB7  changes: CHANGES-REDWAVE.md",
+    "DNot affiliated with or endorsed by the original author",
+    "H",
+    "HDECKS4ALL CREATED BY",
     "LKim Schultz",
     "D@kimschultz.jpg  \xC2\xB7  kimschultz.com.br",
     "H",
@@ -1418,6 +1516,7 @@ static void draw_credits(void) {
         case 'T': text(F_BOLD, 24, 22, y, TEXT, c + 1); break;
         case 'H': if (c[1]) { text(F_BOLD, 15, 22, y + 8, LOOPC, c + 1); col(LINE); fill(22, y + 27, SCREEN_W - 44, 1); } break;
         case 'L': text(F_SEMI, 20, 22, y + 2, TEXT, c + 1); break;
+        case 'M': text_fit(F_SEMI, 17, 22, y + 4, SCREEN_W - 44, TEXT, c + 1); break;
         default:  text_fit(F_SEMI, 15, 34, y + 5, SCREEN_W - 56, DIM, c + 1); break;
         }
     }
@@ -1435,7 +1534,7 @@ static void draw_settings(void) {
     col(BG); fill(0, 0, SCREEN_W, SCREEN_H);
     col(PANEL); fill(0, 0, SCREEN_W, 50);
     text(F_BOLD, 24, 14, 10, TEXT, "SETTINGS");
-    text_r(F_SEMI, 15, SCREEN_W - 14, 16, DIM, "decks4all " OD2_VERSION);
+    text_r(F_SEMI, 15, SCREEN_W - 14, 16, DIM, APP_NAME " " OD2_VERSION);
     /* A scrolling list: the visible row count comes from the screen height,
      * so other resolutions only change how many rows show at once. */
     const int top = 56, row_h = 52, hint_y = SCREEN_H - 44, bottom = hint_y - 22;
@@ -1497,7 +1596,7 @@ void ui_draw(SDL_Renderer *r) {
     else if (g_ui.browser) { draw_browser(); }
     else {
         /* rows top to bottom; the two waveforms share the spare height
-         * (at 720: 0, 76, 112, 264, 292, 446, 480, 558, 676) */
+         * (at 720: 0, 76, 112, 287, 315, 492, 526, 604; no hint bar) */
         const int wh = WAVE_H, yp = 112 + wh + 2, yb = yp + 28, yo = yb + wh + 4;
         draw_header(&g_eng.deck[0], 0);
         draw_overview(&g_eng.deck[0], 76);
@@ -1507,12 +1606,11 @@ void ui_draw(SDL_Renderer *r) {
         draw_overview(&g_eng.deck[1], yo);
         draw_header(&g_eng.deck[1], yo + 34);
         draw_mixer(yo + 112);
-        draw_hints(yo + 230);
     }
     text_flush();                                   /* everything above lies over text */
     if (g_ui.toast[0] && SDL_GetTicks() < g_ui.toast_until) {
         float w = text_w(F_SEMI, 20, g_ui.toast) + 40;
-        int x = (int)((SCREEN_W - w) / 2), y = 112 + WAVE_H - 10;   /* over the phase row (252 at 720) */
+        int x = (int)((SCREEN_W - w) / 2), y = 112 + WAVE_H - 10;   /* over the phase row (275 at 720) */
         cola(PANEL, 240); fill(x, y, (int)w, 50);
         col(LINE); frame(x, y, (int)w, 50);
         text_c(F_SEMI, 20, SCREEN_W / 2, y + 12, TEXT, g_ui.toast);
@@ -1524,3 +1622,40 @@ void ui_draw(SDL_Renderer *r) {
     }
     text_flush();
 }
+
+/* ---- small drawing API for other windows (helper.c) ------------------------
+ * The helper window draws with the same fonts and skin colours on its own
+ * renderer: ui_target_push() points the drawing helpers at that renderer and
+ * its atlas, ui_target_pop() flushes the text batch and points them back. */
+static SDL_Renderer *g_saved_R;
+static SDL_Texture  *g_saved_atlas;
+static int           g_pushed;
+void ui_target_push(SDL_Renderer *r, SDL_Texture *atlas) {
+    text_flush();
+    if (!g_pushed) { g_saved_R = R; g_saved_atlas = g_atlas; g_pushed = 1; }
+    R = r; g_atlas = atlas;
+    SDL_SetRenderDrawBlendMode(R, SDL_BLENDMODE_BLEND);
+}
+void ui_target_pop(void) {
+    text_flush();
+    if (g_pushed) { R = g_saved_R; g_atlas = g_saved_atlas; g_pushed = 0; }
+}
+UiCol ui_color(int which) {
+    switch (which) {
+    case UC_BG: return BG;       case UC_PANEL: return PANEL; case UC_LINE: return LINE;
+    case UC_TEXT: return TEXT;   case UC_DIM: return DIM;     case UC_FAINT: return FAINT;
+    case UC_DECK_A: return DECKC[0]; case UC_DECK_B: return DECKC[1];
+    case UC_SEL: return SELC;    case UC_GOOD: return GOOD;   case UC_LOOP: return LOOPC;
+    case UC_CUE: return CUEC;    case UC_HPF: return HPFC;    case UC_BAR: return BARC;
+    }
+    return TEXT;
+}
+void  ui_fill(int x, int y, int w, int h, UiCol c) { col(c); fill(x, y, w, h); }
+void  ui_frame(int x, int y, int w, int h, UiCol c) { col(c); frame(x, y, w, h); }
+float ui_text(int bold, int px, float x, float y, UiCol c, const char *s) { return text(bold ? F_BOLD : F_SEMI, px, x, y, c, s); }
+float ui_text_w(int bold, int px, const char *s) { return text_w(bold ? F_BOLD : F_SEMI, px, s); }
+void  ui_text_fit(int bold, int px, float x, float y, float maxw, UiCol c, const char *s) {
+    if (maxw > 4) text_fit(bold ? F_BOLD : F_SEMI, px, x, y, maxw, c, s);
+}
+void  ui_text_flush(void) { text_flush(); }
+int   ui_skin_gen(void) { return g_skin_gen; }

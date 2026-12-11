@@ -1,97 +1,194 @@
-# decks4all 1.0
+<p align="center">
+  <img src="art/logo/redwave-wordmark-preview.svg" alt="Red Wave" width="480">
+</p>
 
-A two-deck, XDJ-style DJ player written in C11 on SDL2.
+<p align="center">
+  <b>A two-deck DJ app built for live streaming.</b> 🌊<br>
+  Mix on your controller, and let your whole stream ride the wave.
+</p>
 
-- Made for 720x720 (should adapt to others) Linux handhelds and tuned on the Anbernic R36 Ultra
-  (RK3326, 4x Cortex-A35, Mali-G31, ROCKNIX). Packaged for PortMaster.
-- Also runs on Windows, macOS and Linux desktops.
+<p align="center">
+  <img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-red">
+  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-lightgrey">
+</p>
 
-Created by **Kim Schultz** · @kimschultz.jpg · kimschultz.com.br
+---
 
-## Contact & bug reports
-decks4all is made by **Kim Schultz** · Instagram [@kimschultz.jpg](https://instagram.com/kimschultz.jpg) · [kimschultz.com.br](https://kimschultz.com.br)
+**Red Wave** is a lean, fast two-deck DJ player for streamers who DJ live with a
+controller. It plays your own music files, keeps the decks in sync and in key,
+works hand in hand with a Pioneer-style controller, and sends what is happening
+on the decks out to the rest of your stream setup, so overlays, lights and
+avatars can follow the music.
 
-Found a bug, or something that doesn't feel right? I'd really love to hear
-about it. Please send me a message on Instagram,
-**[@kimschultz.jpg](https://instagram.com/kimschultz.jpg)**. It helps a lot if
-you tell me:
+### Built on decks4all by Kim Schultz
 
-- which device or computer you're on (and the screen size, if it's a handheld),
-- what you were doing when it happened,
-- and, if you can, the `log.txt` file:
-  - handhelds: `roms/ports/decks4all/log.txt`
-  - Windows: `%APPDATA%\decks4all\log.txt`
-  - macOS: `~/Library/Application Support/decks4all/log.txt`
-  - Linux: `~/.local/share/decks4all/log.txt`
+Red Wave is a modified version of
+[decks4all](https://github.com/kimschultzdev/decks4all) by **Kim Schultz**, a
+lovely, lightweight two-deck player. All the hard parts (the decks, analysis,
+sync, effects) are Kim's work. We bent it towards live streaming.
 
-Ideas and feature wishes are welcome too. Thank you for playing with it!
+> **Red Wave is a modified version of [decks4all](https://github.com/kimschultzdev/decks4all)
+> by Kim Schultz**, released under the same licence, the GNU General Public
+> License version 3 or later (GPL-3.0-or-later, see [`LICENSE`](LICENSE)).
+> Modified by Aika, 2026. What changed, and why, is in
+> [`CHANGES-REDWAVE.md`](CHANGES-REDWAVE.md); changed source files say so at the top.
+>
+> Not affiliated with or endorsed by the original author. Please report Red
+> Wave problems here (GitHub issues), not to Kim. Kim's original README is kept in
+> [`docs/ORIGINAL-README.md`](docs/ORIGINAL-README.md).
 
-## What it does
-- **Decks and analysis:**
-  - Two decks playing MP3, FLAC, WAV and AIFF.
-  - Each track is analysed once (BPM from 60 to 260, beat grid, auto cue) and the result is cached.
-  - Scrolling 3-band waveforms are drawn at each deck's tempo, so synced beats line up across the screen.
-  - Each deck also shows an overview of the whole track.
-- **Sync and tempo:**
-  - SYNC uses a phase-locked loop.
-  - Key lock uses a WSOLA time-stretch, with NEON on ARM.
-  - Cue, loops and beat jumps are quantized; PLAY can be quantized too (optional).
-- **CDJ controls:** CDJ-style CUE, loops (x2 / ÷2), beat jump, and pitch ranges ±6 / ±10 / ±16 / WIDE.
-- **Stick FX**, set per deck and per direction:
-  - low-pass and high-pass (both go all the way to silence)
-  - beat-synced echo and roll
-  - reverb, gate, crush, flanger, noise
-- **3-band isolator EQ per deck**, for DJ controllers:
-  - Linkwitz-Riley crossovers at 250 Hz and 2.5 kHz
-  - full kill, up to +6 dB, no clicks
-  - it isn't on the gamepad by default; map it to buttons or MIDI
-- **Mixer:** HPF lock, FX lock and backspin (stick + SELECT), five crossfader curves, master headroom, seven skins (including the light SAKURA).
-- **Beat grid editor** for each track: bar count, offset, BPM, metronome and a drift check.
-- **Folder browser:** browse the whole storage (other SD cards, USB sticks, any disk); the last folder is remembered.
-- **Button & MIDI mapping:** two pad layers and MIDI learn. MIDI works on Linux, Windows and macOS.
-- **Audio routing:**
-  - stereo, split cue, a 4-channel interface, or two devices
-  - per-deck headphone cue, and the headphones play the master while no cue is on (optional)
-  - devices can be plugged in and out while playing
-- **Any screen size:** 720x720 is the reference, and other screens get the same layout fitted to them.
-- **Light on the handheld:**
-  - idle and deep-idle frame throttling
-  - batched text rendering and cached waveform textures
-  - streaming decode, so playback starts right away
+## Screenshot
 
-## Get it running
-| Where | Download | How |
-|--|--|--|
-| Handheld (PortMaster) | `decks4all-1.0-PortMaster.zip` | unzip into `roms/ports/` |
-| Windows | `decks4all-1.0-Windows.zip` | unzip, run `decks4all.exe` |
-| macOS | `decks4all-1.0-macOS.zip` | unzip, double-click `Build on Mac.command` |
-| Linux | `decks4all-1.0-Linux-x86_64.tar.gz` | unpack, run `decks4all.sh` |
-| Source | `decks4all-1.0-source.zip` / `.tar.gz` | see `docs/BUILDING.md` |
+![Red Wave decks](docs/screenshots/deck-redwave.png)
 
-How to play: [`port/decks4all/CONTROLS.md`](port/decks4all/CONTROLS.md).
+| Library window | Skins |
+|---|---|
+| ![Library window](docs/screenshots/library.png) | ![Skins](docs/screenshots/skins.png) |
 
-## For developers
-| Document | What it covers |
-|--|--|
-| [`docs/BUILDING.md`](docs/BUILDING.md) | every platform's build, step by step |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | source map, threads, audio path, screen layout, platform layer, how to add actions / settings / skins / FX, testing |
-| [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | what changed |
-| [`THIRD_PARTY.md`](THIRD_PARTY.md) | libraries, fonts and their licences |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | reporting bugs, sending changes |
+## Features
 
-Quick start:
+### Mixing
+- Two decks playing MP3, FLAC, WAV and AIFF, with BPM and beat grid analysed once and cached
+- SYNC with phase lock, quantized cue, loops and beat jumps (including +-8 and +-16)
+- RESET SYNC puts a deck back on the track's own BPM and key in one press
+- Hot cues (8 per deck, saved per track) and a beat grid editor
+- 3-band isolator EQ, stick FX (filters, echo, roll, reverb, gate and more), five crossfader curves
+- TRIM per deck, vinyl brake on stop
 
-    sudo apt install build-essential libsdl2-dev
-    make host && ./build/decks4all.host ~/Music
+### Controller
+- Made for the **Pioneer DJ DDJ-FLX4**, and works with other MIDI controllers, gamepads and keyboard
+- Jog wheels: side nudge, top platter, touch and fast search
+- Performance pads, with hot cue hold-to-preview
+- Button lights, level meters and loop lights sent back to the controller
+- Tempo **+1 / -1 BPM** buttons and **soft takeover** on the tempo fader (no jumps after a reset)
+- MIDI learn for almost everything
 
-## Licence
-decks4all is free software: you can redistribute it and/or modify it under
-the terms of the **GNU General Public License version 3** (or any later
-version) as published by the Free Software Foundation. See [`LICENSE`](LICENSE).
-It comes with no warranty.
+### Library
+- Crates, with drag and drop, from the library window or straight from Explorer
+- Sort by artist, title, BPM, key or time
+- A **separate, resizable library window**, so you can pick the next track without covering the decks
+- One-time import of your **Mixxx** crates, playlists and keys
 
-Copyright (C) 2026 Kim Schultz · [@kimschultz.jpg](https://instagram.com/kimschultz.jpg) · [kimschultz.com.br](https://kimschultz.com.br)
+### Keys
+- Key from the file's tag, or detected by Red Wave itself
+- Camelot, musical or Open Key notation
+- **Key shift** of up to 12 semitones without changing the tempo
+- **Key sync** to bring a deck into the other deck's key
 
-The third-party parts keep their own licences (all compatible with the GPL);
-they are listed in [`THIRD_PARTY.md`](THIRD_PARTY.md) and in the app under
-Settings > Credits.
+### For streamers
+- **Now-playing JSON and history**: `nowplaying.json` shows both decks and the one on air, and `history.jsonl` logs every track that went on air
+- **loopMIDI feeds**: sends BPM, on-air deck, beat pulses, knob positions and sampler triggers over virtual MIDI ports (loopMIDI), so overlays, light shows and avatars can follow the music
+- **Sampler** with 4 banks of 16 one-shot pads, fired from the controller or the library window
+- Esc never quits, and the deck window remembers where it was, so every show starts the same
+
+### Look
+- **10 skins**, including the new dark **RED WAVE** (black and red, like the logo), **MIDNIGHT** and **GRAPHITE**
+
+## Download
+
+Get the latest **`redwave-<version>-Windows.zip`** from [Releases](../../releases),
+unzip it and run **`redwave.exe`**. Windows 10 or 11, x64. No installer: it is a
+single portable file.
+
+Settings, mapping, crates and the analysis cache live in `%APPDATA%\decks4all`.
+The decks4all name of that folder is kept for compatibility, so an existing
+decks4all setup carries over.
+
+## Quick start
+
+1. Run `redwave.exe`.
+2. Point it at your music folder (or drop a folder onto the window). New tracks are analysed in the background, a few seconds each, then cached.
+3. Plug in your controller.
+4. Open **Settings > Button & MIDI mapping** and use **MIDI learn** (press X, then move the control) to map your buttons, pads and knobs.
+5. For stream feeds, create the loopMIDI ports (see below), then switch on **Settings > Send stream feeds (loopMIDI)**. It is off at every start, on purpose.
+
+How to play, every control and the MIDI message table:
+[`port/decks4all/CONTROLS.md`](port/decks4all/CONTROLS.md).
+
+## Stream feeds
+
+With **Send stream feeds (loopMIDI)** on (Windows), Red Wave sends the deck
+state to four [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html)
+ports. Create them in loopMIDI with these names (a name that contains them
+works too):
+
+| Port | What it carries |
+|---|---|
+| `RedWave BPM` | BPM and track length of the deck on air, and which deck that is |
+| `RedWave Samplers` | sampler pads starting and stopping |
+| `RedWave HUD` | filter, EQ, trim and play state of both decks |
+| `RedWave Lights` | beat pulses and new-song pulses of the deck on air |
+
+Port names can be changed in settings.conf (feed_port_bpm, feed_port_samplers,
+feed_port_hud, feed_port_lights), for example to match ports you already use:
+
+```
+feed_port_bpm = My BPM Port
+feed_port_samplers = My Sampler Port
+feed_port_hud = My HUD Port
+feed_port_lights = My Light Port
+```
+
+Edit them while Red Wave is closed; an empty value means the default name.
+
+The messages are compatible with the Mixxx controller scripts that send the
+same messages, so the same overlays and lights work with either app. Red Wave
+only ever sends to these ports; it never takes them as a controller and never
+sends them controller lights, whatever they are called. The full message table is in
+[CONTROLS.md](port/decks4all/CONTROLS.md#send-stream-feeds-loopmidi-settings-windows).
+
+Have other loopMIDI ports of your own? List them in `settings.conf` (in the
+data folder, while Red Wave is closed) so they are never picked as the
+controller and never get lights:
+
+```
+midi_ignore = My Lights;Drum Pads
+```
+
+## Build from source
+
+Red Wave is written in C11 on SDL2. On Windows, in an MSYS2 **UCRT64** shell:
+
+```sh
+pacman -S mingw-w64-ucrt-x86_64-gcc make zip
+make fetch-sdl-windows        # once: the official SDL2 2.32.10 MinGW files
+make windows CC_WIN=gcc WINDRES=windres STRIP_WIN=strip
+```
+
+This makes `build/win/redwave.exe` and `dist/redwave-1.0.1-Windows.zip`.
+
+Other platforms and the full details are in [`docs/BUILDING.md`](docs/BUILDING.md).
+How the code fits together is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+## What's different from decks4all
+
+- Now-playing feed, loopMIDI feeds and a 4-bank sampler for streaming
+- Full DDJ-FLX4 support: jog wheels, pads, lights, hot cue preview, +-1 BPM, tempo fader pickup
+- Library window with crates, sorting and Mixxx import, plus musical keys with key shift and key sync
+- Three new dark skins, and safety touches such as Esc never quitting
+
+The whole list, with the reason behind each change, is in
+[`CHANGES-REDWAVE.md`](CHANGES-REDWAVE.md).
+
+## Credits and license
+
+**Red Wave is built on [decks4all](https://github.com/kimschultzdev/decks4all) by Kim Schultz.**
+Copyright (C) 2026 Kim Schultz. Thank you, Kim.
+
+Third-party parts keep their own licenses (all GPL-compatible), listed in
+[`THIRD_PARTY.md`](THIRD_PARTY.md):
+
+- [SDL2](https://libsdl.org) (zlib license)
+- dr_libs (dr_mp3, dr_flac, dr_wav) by David Reid (public domain / MIT-0)
+- stb_truetype and stb_image_write by Sean Barrett (public domain / MIT)
+- Barlow Condensed font by Jeremy Tribby (SIL Open Font License 1.1)
+
+Modified by Aika, 2026. Changed source files say so at the top.
+
+Red Wave is free software under the **GNU General Public License, version 3 or
+later** (GPL-3.0-or-later). See [`LICENSE`](LICENSE). It comes with no warranty.
+
+Not affiliated with or endorsed by the original author.
+DDJ-FLX4 is a trademark of its owner; Red Wave is not affiliated with Pioneer DJ / AlphaTheta.
+
+Issues: use the GitHub issue tracker.

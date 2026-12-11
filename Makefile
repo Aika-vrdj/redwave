@@ -1,4 +1,9 @@
-# decks4all 1.0 -- a two-deck DJ player (C11 + SDL2)
+# Red Wave -- a modified version of decks4all 1.0 by Kim Schultz (C11 + SDL2)
+# Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md). The Windows
+# build is redwave.exe in dist/redwave-<ver>-Windows.zip. The Linux, macOS and
+# PortMaster binaries, packages and folders keep the decks4all name (launcher
+# scripts and PortMaster setups carry over), and so does the data folder
+# (%APPDATA%\decks4all, ~/.local/share/decks4all) for compatibility.
 # Made for 720x720 Linux handhelds (PortMaster); also runs on Linux, Windows
 # and macOS desktops. See BUILDING.md for the long version.
 #
@@ -9,7 +14,7 @@
 #   make port       PortMaster zip    dist/decks4all-1.0-PortMaster.zip
 #   make linux      Linux x86_64      dist/decks4all-1.0-Linux-x86_64.tar.gz
 #                   (built with `zig cc` against glibc 2.27 when zig is available, else gcc)
-#   make windows    Windows x64       dist/decks4all-1.0-Windows.zip
+#   make windows    Windows x64       build/win/redwave.exe + dist/redwave-1.0.1-Windows.zip
 #                   (x86_64-w64-mingw32-gcc; run `make fetch-sdl-windows` once first)
 #   make macos      run ON A MAC:     build/mac/decks4all.app + build/mac/decks4all-1.0-macOS-<arch>.zip
 #   make source     source archives   dist/decks4all-1.0-source.zip / .tar.gz, and the Mac build kit
@@ -17,9 +22,14 @@
 #   make dist       port + linux + windows + source
 #   make clean
 
+# decks4all base version; the Linux / macOS / PortMaster packages stay decks4all-$(VERSION)
 VERSION = 1.0
+# Red Wave version (keep in step with platform/windows/decks4all.rc); the Windows package
+RW_VERSION = 1.0.1
+RW_NAME    = redwave-$(RW_VERSION)
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
-      src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c
+      src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c \
+      src/sampler.c src/nowplaying.c src/helper.c src/midiout.c src/crates.c src/keys.c src/feeds.c
 HDR = src/od2.h src/plat.h
 
 CFLAGS  ?= -O2
@@ -103,7 +113,7 @@ linux: build/linux/decks4all.x86_64
 fetch-sdl-windows:
 	mkdir -p cross/windows && cd cross/windows && curl -fsSLo sdl2-mingw.tar.gz $(WIN_SDL_URL) && tar xzf sdl2-mingw.tar.gz && rm sdl2-mingw.tar.gz
 
-build/win/decks4all.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/windows/decks4all.manifest
+build/win/redwave.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/windows/decks4all.manifest
 	@[ -d "$(WIN_SDL)" ] || { echo "SDL2 for Windows missing: run 'make fetch-sdl-windows'"; exit 1; }
 	mkdir -p build/win
 	$(WINDRES) platform/windows/decks4all.rc -O coff -o build/win/decks4all-res.o
@@ -113,23 +123,24 @@ build/win/decks4all.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/wi
 	  -lsetupapi -lversion -luuid -static-libgcc
 	$(STRIP_WIN) $@
 
-windows: build/win/decks4all.exe
-	rm -rf build/win/pkg && mkdir -p "build/win/pkg/decks4all" dist
-	cp build/win/decks4all.exe "build/win/pkg/decks4all/decks4all.exe"
-	cp platform/windows/README-Windows.txt port/decks4all/CONTROLS.md THIRD_PARTY.md \
-	   port/decks4all/LICENSE.font-barlow.txt cross/LICENSE-SDL2.txt "build/win/pkg/decks4all/"
-	cd build/win/pkg && rm -f ../../../dist/$(NAME)-Windows.zip && zip -qrX ../../../dist/$(NAME)-Windows.zip "decks4all"
-	@echo "dist/$(NAME)-Windows.zip"
+windows: build/win/redwave.exe
+	rm -rf build/win/pkg && mkdir -p "build/win/pkg/redwave" dist
+	cp build/win/redwave.exe "build/win/pkg/redwave/redwave.exe"
+	cp LICENSE platform/windows/README-Windows.txt port/decks4all/CONTROLS.md THIRD_PARTY.md \
+	   port/decks4all/LICENSE.font-barlow.txt cross/LICENSE-SDL2.txt "build/win/pkg/redwave/"
+	cd build/win/pkg && rm -f ../../../dist/$(RW_NAME)-Windows.zip && zip -qrX ../../../dist/$(RW_NAME)-Windows.zip "redwave"
+	@echo "dist/$(RW_NAME)-Windows.zip"
 
 # ---- macOS (run on a Mac) ----------------------------------------------------------
 macos:
 	./platform/macos/build_macos.sh
 
 # ---- source archives + the Mac build kit ----------------------------------------
-# Everything needed to build, without build output or downloaded SDL2 for Windows.
+# Everything needed to build: the committed files only (git archive), so no .git,
+# build output, downloaded SDL2 or private untracked notes end up in the archive.
 source:
 	rm -rf build/src && mkdir -p build/src/$(NAME) dist
-	tar --exclude=./build --exclude=./dist --exclude=./cross/windows --exclude=./cross/lib/libSDL2.so -cf - . | (cd build/src/$(NAME) && tar xf -)
+	git archive --format=tar HEAD | (cd build/src/$(NAME) && tar xf -)
 	cd build/src && rm -f ../../dist/$(NAME)-source.tar.gz ../../dist/$(NAME)-source.zip ../../dist/$(NAME)-macOS.zip && \
 	  tar --owner=0 --group=0 -czf ../../dist/$(NAME)-source.tar.gz $(NAME) && \
 	  zip -qrX ../../dist/$(NAME)-source.zip $(NAME) && \

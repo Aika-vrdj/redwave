@@ -1,5 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Button & MIDI mapping for the deck screen.
  *
  * Every deck-screen function is an action; pad buttons point at actions on
@@ -26,7 +27,10 @@ MidiBind g_midi_map[NACT];
 float    g_midi_fx[2];
 static char g_path[1100];
 
-static const struct { const char *key, *name; int deck, cont; } ACT[NACT] = {
+/* hide = 1: left out of the Button & MIDI mapping menu (Red Wave leaves out
+ * actions most setups don't need). A hidden action still works from mapping.conf and
+ * the pad defaults, and load / save keep it. */
+static const struct { const char *key, *name; int deck, cont, hide; } ACT[NACT] = {
     [ACT_NONE]         = { "NONE", "--", -1, 0 },
     [ACT_A_CUE]        = { "A_CUE", "Deck A  CUE", 0, 0 },
     [ACT_A_PLAY]       = { "A_PLAY", "Deck A  PLAY / PAUSE", 0, 0 },
@@ -34,41 +38,134 @@ static const struct { const char *key, *name; int deck, cont; } ACT[NACT] = {
     [ACT_A_LOOP]       = { "A_LOOP", "Deck A  LOOP on / off", 0, 0 },
     [ACT_A_LOOP_X2]    = { "A_LOOP_X2", "Deck A  loop x2", 0, 0 },
     [ACT_A_LOOP_HALF]  = { "A_LOOP_HALF", "Deck A  loop \xC3\xB7" "2", 0, 0 },
-    [ACT_A_KEYLOCK]    = { "A_KEYLOCK", "Deck A  KEY LOCK", 0, 0 },
-    [ACT_A_HPF]        = { "A_HPF", "Deck A  HPF LOCK", 0, 0 },
-    [ACT_A_TEMPO0]     = { "A_TEMPO0", "Deck A  tempo to 0", 0, 0 },
+    [ACT_A_KEYLOCK]    = { "A_KEYLOCK", "Deck A  KEY LOCK", 0, 0, 1 },
+    [ACT_A_HPF]        = { "A_HPF", "Deck A  HPF LOCK", 0, 0, 1 },
+    [ACT_A_TEMPO0]     = { "A_TEMPO0", "Deck A  tempo to 0", 0, 0, 1 },
     [ACT_A_JUMP_FWD]   = { "A_JUMP_FWD", "Deck A  beat jump +16", 0, 0 },
     [ACT_A_JUMP_BACK]  = { "A_JUMP_BACK", "Deck A  beat jump -16", 0, 0 },
     [ACT_A_PFL]        = { "A_PFL", "Deck A  headphone cue", 0, 0 },
     [ACT_A_KILL_HI]    = { "A_KILL_HI", "Deck A  EQ HI kill", 0, 0 },
     [ACT_A_KILL_MID]   = { "A_KILL_MID", "Deck A  EQ MID kill", 0, 0 },
     [ACT_A_KILL_LOW]   = { "A_KILL_LOW", "Deck A  EQ LOW kill", 0, 0 },
-    [ACT_A_EQ_RESET]   = { "A_EQ_RESET", "Deck A  EQ reset (flat)", 0, 0 },
+    [ACT_A_EQ_RESET]   = { "A_EQ_RESET", "Deck A  EQ reset (flat)", 0, 0, 1 },
+    [ACT_A_HOTCUE_1] = { "A_HOTCUE_1", "Deck A  hot cue 1", 0, 0 },
+    [ACT_A_HOTCUE_2] = { "A_HOTCUE_2", "Deck A  hot cue 2", 0, 0 },
+    [ACT_A_HOTCUE_3] = { "A_HOTCUE_3", "Deck A  hot cue 3", 0, 0 },
+    [ACT_A_HOTCUE_4] = { "A_HOTCUE_4", "Deck A  hot cue 4", 0, 0 },
+    [ACT_A_HOTCUE_5] = { "A_HOTCUE_5", "Deck A  hot cue 5", 0, 0 },
+    [ACT_A_HOTCUE_6] = { "A_HOTCUE_6", "Deck A  hot cue 6", 0, 0 },
+    [ACT_A_HOTCUE_7] = { "A_HOTCUE_7", "Deck A  hot cue 7", 0, 0 },
+    [ACT_A_HOTCUE_8] = { "A_HOTCUE_8", "Deck A  hot cue 8", 0, 0 },
+    [ACT_A_HOTCUE_DEL_1] = { "A_HOTCUE_DEL_1", "Deck A  delete hot cue 1", 0, 0 },
+    [ACT_A_HOTCUE_DEL_2] = { "A_HOTCUE_DEL_2", "Deck A  delete hot cue 2", 0, 0 },
+    [ACT_A_HOTCUE_DEL_3] = { "A_HOTCUE_DEL_3", "Deck A  delete hot cue 3", 0, 0 },
+    [ACT_A_HOTCUE_DEL_4] = { "A_HOTCUE_DEL_4", "Deck A  delete hot cue 4", 0, 0 },
+    [ACT_A_HOTCUE_DEL_5] = { "A_HOTCUE_DEL_5", "Deck A  delete hot cue 5", 0, 0 },
+    [ACT_A_HOTCUE_DEL_6] = { "A_HOTCUE_DEL_6", "Deck A  delete hot cue 6", 0, 0 },
+    [ACT_A_HOTCUE_DEL_7] = { "A_HOTCUE_DEL_7", "Deck A  delete hot cue 7", 0, 0 },
+    [ACT_A_HOTCUE_DEL_8] = { "A_HOTCUE_DEL_8", "Deck A  delete hot cue 8", 0, 0 },
+    [ACT_A_JOG_TOUCH] = { "A_JOG_TOUCH", "Deck A  jog top touch (MIDI note)", 0, 0 },
+    [ACT_A_GRID_SNAP] = { "A_GRID_SNAP", "Deck A  beat grid: beat on the playhead", 0, 0 },
+    [ACT_A_GRID_UNDO] = { "A_GRID_UNDO", "Deck A  beat grid: undo the last snap", 0, 0, 1 },
+    [ACT_A_BRAKE]     = { "A_BRAKE", "Deck A  vinyl brake (stop slowly)", 0, 0, 1 },
+    [ACT_A_KEY_UP]    = { "A_KEY_UP", "Deck A  key +1 semitone", 0, 0 },
+    [ACT_A_KEY_DOWN]  = { "A_KEY_DOWN", "Deck A  key -1 semitone", 0, 0 },
+    [ACT_A_KEY_RESET] = { "A_KEY_RESET", "Deck A  key shift back to 0", 0, 0, 1 },
+    [ACT_A_KEY_SYNC]  = { "A_KEY_SYNC", "Deck A  KEY SYNC (match deck B's key)", 0, 0 },
+    [ACT_A_JUMP_FWD_8]  = { "A_JUMP_FWD_8", "Deck A  beat jump +8", 0, 0 },
+    [ACT_A_JUMP_BACK_8] = { "A_JUMP_BACK_8", "Deck A  beat jump -8", 0, 0 },
+    [ACT_A_SYNC_RESET]  = { "A_SYNC_RESET", "Deck A  RESET SYNC (sync off, own BPM and key)", 0, 0 },
+    [ACT_A_BPM_UP]      = { "A_BPM_UP", "Deck A  tempo +1 BPM", 0, 0 },
+    [ACT_A_BPM_DOWN]    = { "A_BPM_DOWN", "Deck A  tempo -1 BPM", 0, 0 },
     [ACT_B_CUE]        = { "B_CUE", "Deck B  CUE", 1, 0 },
     [ACT_B_PLAY]       = { "B_PLAY", "Deck B  PLAY / PAUSE", 1, 0 },
     [ACT_B_SYNC]       = { "B_SYNC", "Deck B  SYNC", 1, 0 },
     [ACT_B_LOOP]       = { "B_LOOP", "Deck B  LOOP on / off", 1, 0 },
     [ACT_B_LOOP_X2]    = { "B_LOOP_X2", "Deck B  loop x2", 1, 0 },
     [ACT_B_LOOP_HALF]  = { "B_LOOP_HALF", "Deck B  loop \xC3\xB7" "2", 1, 0 },
-    [ACT_B_KEYLOCK]    = { "B_KEYLOCK", "Deck B  KEY LOCK", 1, 0 },
-    [ACT_B_HPF]        = { "B_HPF", "Deck B  HPF LOCK", 1, 0 },
-    [ACT_B_TEMPO0]     = { "B_TEMPO0", "Deck B  tempo to 0", 1, 0 },
+    [ACT_B_KEYLOCK]    = { "B_KEYLOCK", "Deck B  KEY LOCK", 1, 0, 1 },
+    [ACT_B_HPF]        = { "B_HPF", "Deck B  HPF LOCK", 1, 0, 1 },
+    [ACT_B_TEMPO0]     = { "B_TEMPO0", "Deck B  tempo to 0", 1, 0, 1 },
     [ACT_B_JUMP_FWD]   = { "B_JUMP_FWD", "Deck B  beat jump +16", 1, 0 },
     [ACT_B_JUMP_BACK]  = { "B_JUMP_BACK", "Deck B  beat jump -16", 1, 0 },
     [ACT_B_PFL]        = { "B_PFL", "Deck B  headphone cue", 1, 0 },
     [ACT_B_KILL_HI]    = { "B_KILL_HI", "Deck B  EQ HI kill", 1, 0 },
     [ACT_B_KILL_MID]   = { "B_KILL_MID", "Deck B  EQ MID kill", 1, 0 },
     [ACT_B_KILL_LOW]   = { "B_KILL_LOW", "Deck B  EQ LOW kill", 1, 0 },
-    [ACT_B_EQ_RESET]   = { "B_EQ_RESET", "Deck B  EQ reset (flat)", 1, 0 },
-    [ACT_XF_LEFT]      = { "XF_LEFT", "Crossfader towards A (hold slides)", -1, 0 },
-    [ACT_XF_RIGHT]     = { "XF_RIGHT", "Crossfader towards B (hold slides)", -1, 0 },
-    [ACT_XF_A]         = { "XF_A", "Crossfader hard A", -1, 0 },
-    [ACT_XF_B]         = { "XF_B", "Crossfader hard B", -1, 0 },
-    [ACT_XF_CENTRE]    = { "XF_CENTRE", "Crossfader centre", -1, 0 },
+    [ACT_B_EQ_RESET]   = { "B_EQ_RESET", "Deck B  EQ reset (flat)", 1, 0, 1 },
+    [ACT_B_HOTCUE_1] = { "B_HOTCUE_1", "Deck B  hot cue 1", 1, 0 },
+    [ACT_B_HOTCUE_2] = { "B_HOTCUE_2", "Deck B  hot cue 2", 1, 0 },
+    [ACT_B_HOTCUE_3] = { "B_HOTCUE_3", "Deck B  hot cue 3", 1, 0 },
+    [ACT_B_HOTCUE_4] = { "B_HOTCUE_4", "Deck B  hot cue 4", 1, 0 },
+    [ACT_B_HOTCUE_5] = { "B_HOTCUE_5", "Deck B  hot cue 5", 1, 0 },
+    [ACT_B_HOTCUE_6] = { "B_HOTCUE_6", "Deck B  hot cue 6", 1, 0 },
+    [ACT_B_HOTCUE_7] = { "B_HOTCUE_7", "Deck B  hot cue 7", 1, 0 },
+    [ACT_B_HOTCUE_8] = { "B_HOTCUE_8", "Deck B  hot cue 8", 1, 0 },
+    [ACT_B_HOTCUE_DEL_1] = { "B_HOTCUE_DEL_1", "Deck B  delete hot cue 1", 1, 0 },
+    [ACT_B_HOTCUE_DEL_2] = { "B_HOTCUE_DEL_2", "Deck B  delete hot cue 2", 1, 0 },
+    [ACT_B_HOTCUE_DEL_3] = { "B_HOTCUE_DEL_3", "Deck B  delete hot cue 3", 1, 0 },
+    [ACT_B_HOTCUE_DEL_4] = { "B_HOTCUE_DEL_4", "Deck B  delete hot cue 4", 1, 0 },
+    [ACT_B_HOTCUE_DEL_5] = { "B_HOTCUE_DEL_5", "Deck B  delete hot cue 5", 1, 0 },
+    [ACT_B_HOTCUE_DEL_6] = { "B_HOTCUE_DEL_6", "Deck B  delete hot cue 6", 1, 0 },
+    [ACT_B_HOTCUE_DEL_7] = { "B_HOTCUE_DEL_7", "Deck B  delete hot cue 7", 1, 0 },
+    [ACT_B_HOTCUE_DEL_8] = { "B_HOTCUE_DEL_8", "Deck B  delete hot cue 8", 1, 0 },
+    [ACT_B_JOG_TOUCH] = { "B_JOG_TOUCH", "Deck B  jog top touch (MIDI note)", 1, 0 },
+    [ACT_B_GRID_SNAP] = { "B_GRID_SNAP", "Deck B  beat grid: beat on the playhead", 1, 0 },
+    [ACT_B_GRID_UNDO] = { "B_GRID_UNDO", "Deck B  beat grid: undo the last snap", 1, 0, 1 },
+    [ACT_B_BRAKE]     = { "B_BRAKE", "Deck B  vinyl brake (stop slowly)", 1, 0, 1 },
+    [ACT_B_KEY_UP]    = { "B_KEY_UP", "Deck B  key +1 semitone", 1, 0 },
+    [ACT_B_KEY_DOWN]  = { "B_KEY_DOWN", "Deck B  key -1 semitone", 1, 0 },
+    [ACT_B_KEY_RESET] = { "B_KEY_RESET", "Deck B  key shift back to 0", 1, 0, 1 },
+    [ACT_B_KEY_SYNC]  = { "B_KEY_SYNC", "Deck B  KEY SYNC (match deck A's key)", 1, 0 },
+    [ACT_B_JUMP_FWD_8]  = { "B_JUMP_FWD_8", "Deck B  beat jump +8", 1, 0 },
+    [ACT_B_JUMP_BACK_8] = { "B_JUMP_BACK_8", "Deck B  beat jump -8", 1, 0 },
+    [ACT_B_SYNC_RESET]  = { "B_SYNC_RESET", "Deck B  RESET SYNC (sync off, own BPM and key)", 1, 0 },
+    [ACT_B_BPM_UP]      = { "B_BPM_UP", "Deck B  tempo +1 BPM", 1, 0 },
+    [ACT_B_BPM_DOWN]    = { "B_BPM_DOWN", "Deck B  tempo -1 BPM", 1, 0 },
+    [ACT_XF_LEFT]      = { "XF_LEFT", "Crossfader towards A (hold slides)", -1, 0, 1 },
+    [ACT_XF_RIGHT]     = { "XF_RIGHT", "Crossfader towards B (hold slides)", -1, 0, 1 },
+    [ACT_XF_A]         = { "XF_A", "Crossfader hard A", -1, 0, 1 },
+    [ACT_XF_B]         = { "XF_B", "Crossfader hard B", -1, 0, 1 },
+    [ACT_XF_CENTRE]    = { "XF_CENTRE", "Crossfader centre", -1, 0, 1 },
     [ACT_ZOOM_IN]      = { "ZOOM_IN", "Waveform zoom in", -1, 0 },
     [ACT_ZOOM_OUT]     = { "ZOOM_OUT", "Waveform zoom out", -1, 0 },
-    [ACT_QUANTIZE]     = { "QUANTIZE", "Quantize on / off", -1, 0 },
-    [ACT_BROWSER]      = { "BROWSER", "Open BROWSE", -1, 0 },
+    [ACT_QUANTIZE]     = { "QUANTIZE", "Quantize on / off", -1, 0, 1 },
+    [ACT_BROWSER]      = { "BROWSER", "Open BROWSE", -1, 0, 1 },
+    [ACT_SMP_1]        = { "SMP_1", "Sampler  slot 1 (current bank)", -1, 0 },
+    [ACT_SMP_2]        = { "SMP_2", "Sampler  slot 2 (current bank)", -1, 0 },
+    [ACT_SMP_3]        = { "SMP_3", "Sampler  slot 3 (current bank)", -1, 0 },
+    [ACT_SMP_4]        = { "SMP_4", "Sampler  slot 4 (current bank)", -1, 0 },
+    [ACT_SMP_5]        = { "SMP_5", "Sampler  slot 5 (current bank)", -1, 0 },
+    [ACT_SMP_6]        = { "SMP_6", "Sampler  slot 6 (current bank)", -1, 0 },
+    [ACT_SMP_7]        = { "SMP_7", "Sampler  slot 7 (current bank)", -1, 0 },
+    [ACT_SMP_8]        = { "SMP_8", "Sampler  slot 8 (current bank)", -1, 0 },
+    [ACT_SMP_9]        = { "SMP_9", "Sampler  slot 9 (current bank)", -1, 0 },
+    [ACT_SMP_10]       = { "SMP_10", "Sampler  slot 10 (current bank)", -1, 0 },
+    [ACT_SMP_11]       = { "SMP_11", "Sampler  slot 11 (current bank)", -1, 0 },
+    [ACT_SMP_12]       = { "SMP_12", "Sampler  slot 12 (current bank)", -1, 0 },
+    [ACT_SMP_13]       = { "SMP_13", "Sampler  slot 13 (current bank)", -1, 0 },
+    [ACT_SMP_14]       = { "SMP_14", "Sampler  slot 14 (current bank)", -1, 0 },
+    [ACT_SMP_15]       = { "SMP_15", "Sampler  slot 15 (current bank)", -1, 0 },
+    [ACT_SMP_16]       = { "SMP_16", "Sampler  slot 16 (current bank)", -1, 0 },
+    [ACT_SMP_BANK_NEXT] = { "SMP_BANK_NEXT", "Sampler  next bank", -1, 0 },
+    [ACT_SMP_BANK_PREV] = { "SMP_BANK_PREV", "Sampler  previous bank", -1, 0 },
+    [ACT_SMP_BANK_1]   = { "SMP_BANK_1", "Sampler  bank 1", -1, 0 },
+    [ACT_SMP_BANK_2]   = { "SMP_BANK_2", "Sampler  bank 2", -1, 0 },
+    [ACT_SMP_BANK_3]   = { "SMP_BANK_3", "Sampler  bank 3", -1, 0 },
+    [ACT_SMP_BANK_4]   = { "SMP_BANK_4", "Sampler  bank 4", -1, 0 },
+    [ACT_SMP_STOP_ALL] = { "SMP_STOP_ALL", "Sampler  stop all", -1, 0 },
+    [ACT_BROWSE_UP]    = { "BROWSE_UP", "Browse  selection up", -1, 0, 1 },
+    [ACT_BROWSE_DOWN]  = { "BROWSE_DOWN", "Browse  selection down", -1, 0, 1 },
+    [ACT_BROWSE_ENTER] = { "BROWSE_ENTER", "Browse  open folder (knob press)", -1, 0 },
+    [ACT_BROWSE_BACK]  = { "BROWSE_BACK", "Browse  parent folder", -1, 0 },
+    [ACT_LOAD_A]       = { "LOAD_A", "Deck A  LOAD the selected track", 0, 0 },
+    [ACT_LOAD_B]       = { "LOAD_B", "Deck B  LOAD the selected track", 1, 0 },
+    [ACT_VIEW_SONGS]   = { "VIEW_SONGS", "Helper window: songs", -1, 0 },
+    [ACT_VIEW_SAMPLES] = { "VIEW_SAMPLES", "Helper window: sampler pads", -1, 0 },
+    [ACT_HELPER_TOGGLE] = { "HELPER_TOGGLE", "Helper window show / hide", -1, 0 },
+    [ACT_WINDOW_SWITCH] = { "WINDOW_SWITCH", "Switch keyboard focus: decks / library window", -1, 0 },
+    [ACT_CRATE_NEXT]   = { "CRATE_NEXT", "Library  next crate (FOLDERS, then the crates)", -1, 0 },
+    [ACT_CRATE_PREV]   = { "CRATE_PREV", "Library  previous crate", -1, 0 },
     [ACT_XFADER]       = { "XFADER", "Crossfader (MIDI fader)", -1, 1 },
     [ACT_A_VOL]        = { "A_VOL", "Deck A  volume (MIDI fader)", 0, 1 },
     [ACT_B_VOL]        = { "B_VOL", "Deck B  volume (MIDI fader)", 1, 1 },
@@ -84,11 +181,37 @@ static const struct { const char *key, *name; int deck, cont; } ACT[NACT] = {
     [ACT_B_EQ_HI]      = { "B_EQ_HI", "Deck B  EQ HI (MIDI knob)", 1, 1 },
     [ACT_B_EQ_MID]     = { "B_EQ_MID", "Deck B  EQ MID (MIDI knob)", 1, 1 },
     [ACT_B_EQ_LOW]     = { "B_EQ_LOW", "Deck B  EQ LOW (MIDI knob)", 1, 1 },
+    [ACT_SMP_GAIN]     = { "SMP_GAIN", "Sampler  level (MIDI knob)", -1, 1 },
+    [ACT_A_TRIM]       = { "A_TRIM", "Deck A  TRIM / gain (MIDI knob)", 0, 1 },
+    [ACT_B_TRIM]       = { "B_TRIM", "Deck B  TRIM / gain (MIDI knob)", 1, 1 },
+    [ACT_A_JOG]        = { "A_JOG", "Deck A  jog wheel side (relative CC)", 0, 2 },
+    [ACT_B_JOG]        = { "B_JOG", "Deck B  jog wheel side (relative CC)", 1, 2 },
+    [ACT_A_JOG_TOP]    = { "A_JOG_TOP", "Deck A  jog top platter (relative CC)", 0, 2 },
+    [ACT_B_JOG_TOP]    = { "B_JOG_TOP", "Deck B  jog top platter (relative CC)", 1, 2 },
+    [ACT_A_JOG_SEARCH] = { "A_JOG_SEARCH", "Deck A  jog fast search (relative CC)", 0, 2 },
+    [ACT_B_JOG_SEARCH] = { "B_JOG_SEARCH", "Deck B  jog fast search (relative CC)", 1, 2 },
+    [ACT_BROWSE_SCROLL] = { "BROWSE_SCROLL", "Browse  scroll (rotary knob, relative CC)", -1, 2 },
+    [ACT_CRATE_SCROLL] = { "CRATE_SCROLL", "Library  crate scroll (rotary knob, relative CC)", -1, 2 },
 };
 
 const char *action_name(int a) { return a > 0 && a < NACT ? ACT[a].name : "--"; }
 int action_deck(int a) { return a > 0 && a < NACT ? ACT[a].deck : -1; }
 int action_continuous(int a) { return a > 0 && a < NACT ? ACT[a].cont : 0; }
+int action_hidden(int a) { return a > 0 && a < NACT ? ACT[a].hide : 0; }
+const char *mapping_action_key(int a) { return a > 0 && a < NACT ? ACT[a].key : "NONE"; }
+
+/* the mapping menu's rows: 0 = restore the defaults, then every action that is not hidden, in table order */
+int mapping_menu_rows(void) { int n = 1; for (int a = 1; a < NACT; a++) n += !ACT[a].hide; return n; }
+int mapping_menu_act(int row) {
+    if (row <= 0) return 0;
+    for (int a = 1; a < NACT; a++) if (!ACT[a].hide && --row == 0) return a;
+    return 0;
+}
+int mapping_menu_row(int act) {                  /* a hidden action: the row of the shown one before it */
+    int row = 0;
+    for (int a = 1; a < NACT && a <= act; a++) if (!ACT[a].hide) row++;
+    return row;
+}
 
 /* the original fixed layout */
 void mapping_defaults(void) {
@@ -147,6 +270,11 @@ static void action_down(int a) {
     case ACT_A_TEMPO0: deck_tempo_reset(A); break;    case ACT_B_TEMPO0: deck_tempo_reset(B); break;
     case ACT_A_JUMP_FWD: deck_beat_jump(A, 16); break; case ACT_B_JUMP_FWD: deck_beat_jump(B, 16); break;
     case ACT_A_JUMP_BACK: deck_beat_jump(A, -16); break; case ACT_B_JUMP_BACK: deck_beat_jump(B, -16); break;
+    case ACT_A_JUMP_FWD_8: deck_beat_jump(A, 8); break; case ACT_B_JUMP_FWD_8: deck_beat_jump(B, 8); break;
+    case ACT_A_JUMP_BACK_8: deck_beat_jump(A, -8); break; case ACT_B_JUMP_BACK_8: deck_beat_jump(B, -8); break;
+    case ACT_A_SYNC_RESET: deck_sync_reset(A); break; case ACT_B_SYNC_RESET: deck_sync_reset(B); break;
+    case ACT_A_BPM_UP: deck_bpm_step(A, +1); break;   case ACT_B_BPM_UP: deck_bpm_step(B, +1); break;
+    case ACT_A_BPM_DOWN: deck_bpm_step(A, -1); break; case ACT_B_BPM_DOWN: deck_bpm_step(B, -1); break;
     case ACT_A_PFL: pfl_toggle(0); break;             case ACT_B_PFL: pfl_toggle(1); break;
     case ACT_A_KILL_HI: eq_kill(0, 0); break;         case ACT_B_KILL_HI: eq_kill(1, 0); break;
     case ACT_A_KILL_MID: eq_kill(0, 1); break;        case ACT_B_KILL_MID: eq_kill(1, 1); break;
@@ -161,12 +289,114 @@ static void action_down(int a) {
     case ACT_ZOOM_OUT: zoom_step(+1); break;
     case ACT_QUANTIZE: g_eng.quantize = !g_eng.quantize; g_set.quantize = g_eng.quantize; ui_toast("QUANTIZE %s", g_eng.quantize ? "ON" : "OFF"); break;
     case ACT_BROWSER: g_ui.browser = 1; break;
+    case ACT_SMP_BANK_NEXT: sampler_bank(g_smp_bank + 1); break;
+    case ACT_SMP_BANK_PREV: sampler_bank(g_smp_bank - 1); break;
+    case ACT_SMP_BANK_1: case ACT_SMP_BANK_2: case ACT_SMP_BANK_3: case ACT_SMP_BANK_4: sampler_bank(a - ACT_SMP_BANK_1); break;
+    case ACT_SMP_STOP_ALL: sampler_stop_all(); break;
+    case ACT_A_JOG_TOUCH: deck_jog_touch(A, 1); break;
+    case ACT_B_JOG_TOUCH: deck_jog_touch(B, 1); break;
+    case ACT_A_GRID_SNAP: deck_grid_snap(0); break;   case ACT_B_GRID_SNAP: deck_grid_snap(1); break;
+    case ACT_A_GRID_UNDO: deck_grid_undo(0); break;   case ACT_B_GRID_UNDO: deck_grid_undo(1); break;
+    case ACT_BROWSE_UP: helper_step(-1); break;
+    case ACT_BROWSE_DOWN: helper_step(+1); break;
+    case ACT_BROWSE_ENTER: browse_open(); break;
+    case ACT_BROWSE_BACK: browse_back(); break;
+    case ACT_LOAD_A: browse_load(0); break;
+    case ACT_LOAD_B: browse_load(1); break;
+    case ACT_VIEW_SONGS: helper_set_view(0); break;
+    case ACT_VIEW_SAMPLES: helper_set_view(1); break;
+    case ACT_HELPER_TOGGLE: helper_toggle(); break;
+    case ACT_WINDOW_SWITCH: helper_focus_switch(); break;
+    case ACT_CRATE_NEXT: source_step(+1, 1); break;
+    case ACT_CRATE_PREV: source_step(-1, 1); break;
+    case ACT_A_BRAKE: deck_brake(A); break;           case ACT_B_BRAKE: deck_brake(B); break;
+    case ACT_A_KEY_UP: deck_key_shift(A, +1); break;  case ACT_B_KEY_UP: deck_key_shift(B, +1); break;
+    case ACT_A_KEY_DOWN: deck_key_shift(A, -1); break; case ACT_B_KEY_DOWN: deck_key_shift(B, -1); break;
+    case ACT_A_KEY_RESET: deck_key_reset(A); break;   case ACT_B_KEY_RESET: deck_key_reset(B); break;
+    case ACT_A_KEY_SYNC: deck_key_sync(A); break;     case ACT_B_KEY_SYNC: deck_key_sync(B); break;
+    default:
+        if (a >= ACT_SMP_1 && a <= ACT_SMP_16) sampler_trigger(a - ACT_SMP_1);   /* one-shot: release does nothing */
+        else if (a >= ACT_A_HOTCUE_1 && a <= ACT_A_HOTCUE_8) deck_hotcue(A, a - ACT_A_HOTCUE_1);
+        else if (a >= ACT_B_HOTCUE_1 && a <= ACT_B_HOTCUE_8) deck_hotcue(B, a - ACT_B_HOTCUE_1);
+        else if (a >= ACT_A_HOTCUE_DEL_1 && a <= ACT_A_HOTCUE_DEL_8) deck_hotcue_delete(A, a - ACT_A_HOTCUE_DEL_1);
+        else if (a >= ACT_B_HOTCUE_DEL_1 && a <= ACT_B_HOTCUE_DEL_8) deck_hotcue_delete(B, a - ACT_B_HOTCUE_DEL_1);
+        break;
     }
 }
 
 static void action_up(int a) {
     if (a == ACT_A_CUE) deck_cue_up(&g_eng.deck[0]);
     else if (a == ACT_B_CUE) deck_cue_up(&g_eng.deck[1]);
+    else if (a == ACT_A_JOG_TOUCH) deck_jog_touch(&g_eng.deck[0], 0);
+    else if (a == ACT_B_JOG_TOUCH) deck_jog_touch(&g_eng.deck[1], 0);
+    else if (a >= ACT_A_HOTCUE_1 && a <= ACT_A_HOTCUE_8) deck_hotcue_up(&g_eng.deck[0], a - ACT_A_HOTCUE_1);   /* ends a hold-to-preview */
+    else if (a >= ACT_B_HOTCUE_1 && a <= ACT_B_HOTCUE_8) deck_hotcue_up(&g_eng.deck[1], a - ACT_B_HOTCUE_1);
+    /* SHIFT pressed mid-hold: the FLX4 sends the pad's release as the delete pad's note off */
+    else if (a >= ACT_A_HOTCUE_DEL_1 && a <= ACT_A_HOTCUE_DEL_8) deck_hotcue_up(&g_eng.deck[0], a - ACT_A_HOTCUE_DEL_1);
+    else if (a >= ACT_B_HOTCUE_DEL_1 && a <= ACT_B_HOTCUE_DEL_8) deck_hotcue_up(&g_eng.deck[1], a - ACT_B_HOTCUE_DEL_1);
+}
+
+/* relative controls: jog wheels are 64-centred, delta = value - 64 (DDJ-FLX4 and
+ * most Pioneer / generic jogs); the browse and crate knobs are two's complement,
+ * 1 = one step clockwise, 127 = one step back (the FLX4's rotary selector, plain
+ * and with SHIFT) */
+static int rel_delta(int a, int v) {
+    if (a == ACT_BROWSE_SCROLL || a == ACT_CRATE_SCROLL) return v < 64 ? v : v - 128;
+    return v - 64;
+}
+static void action_rel(int a, int delta) {
+    if (!delta) return;
+    switch (a) {
+    case ACT_BROWSE_SCROLL: helper_step(delta); break;
+    case ACT_CRATE_SCROLL: source_step(delta, 0); break;
+    case ACT_A_JOG: case ACT_A_JOG_TOP: deck_jog_ticks(&g_eng.deck[0], delta); break;   /* mode follows the touch */
+    case ACT_B_JOG: case ACT_B_JOG_TOP: deck_jog_ticks(&g_eng.deck[1], delta); break;
+    case ACT_A_JOG_SEARCH: deck_jog_search(&g_eng.deck[0], delta); break;
+    case ACT_B_JOG_SEARCH: deck_jog_search(&g_eng.deck[1], delta); break;
+    }
+}
+
+/* Tempo fader pickup (soft takeover). The MIDI tempo fader is absolute, so
+ * after anything else moved the tempo (SYNC, TEMPO 0, RESET SYNC, BPM +-1,
+ * keyboard / pad nudges, a pitch-range change) its next move would make the
+ * tempo jump. That is noticed here, on the fader's own messages: the deck's
+ * tempo (or range) is no longer what this fader last set, so the fader is
+ * "not picked up" and its values are ignored until it reaches the current
+ * tempo -- within 1 % of the fader's travel of it, or crossing it between two
+ * messages. Then it takes over as before (on a synced deck that turns SYNC
+ * off, as a fader move always did). At start the fader's position is
+ * unknown: on a stopped or empty deck the first move simply takes over
+ * (nothing audible jumps), on a playing deck pickup applies. Loading a track
+ * does not touch the tempo, so it leaves the pickup state alone. Main thread
+ * only; one toast per un-pick. */
+typedef struct { int known, picked, hinted, have_prev; double set, range, prev; } TempoPick;
+static TempoPick g_tpick[2];
+
+static void tempo_fader(Deck *d, int k, int v) {
+    float f = (v - 64) / 63.f; if (abs(v - 64) <= 1) f = 0; if (f < -1) f = -1;
+    double want = f * d->range, cur = d->tempo, diff = want - cur, near = 0.02 * d->range;
+    TempoPick *p = &g_tpick[k];
+    if (!p->known) { p->known = 1; p->picked = !(d->playing && d->track) || fabs(diff) <= near; p->have_prev = 0; p->hinted = 0; }
+    else if (p->picked && (fabs(cur - p->set) > 1e-9 || p->range != d->range)) {   /* moved by something else */
+        p->picked = 0; p->have_prev = 0; p->hinted = 0;
+        od2_log("mapping: tempo fader %c not picked up (tempo %+.3f%%)", 'A' + k, cur * 100);
+    }
+    if (!p->picked) {
+        int crossed = p->have_prev && ((p->prev < 0) != (diff < 0));
+        if (!crossed && fabs(diff) > near) {
+            p->prev = diff; p->have_prev = 1;
+            if (!p->hinted) {
+                p->hinted = 1;
+                ui_toast("DECK %c: move the tempo fader to %+.2f%% to take over", 'A' + k, cur * 100);
+                od2_log("mapping: tempo fader %c ignored (fader %+.3f%%, tempo %+.3f%%)", 'A' + k, want * 100, cur * 100);
+            }
+            return;
+        }
+        p->picked = 1;
+        od2_log("mapping: tempo fader %c picked up at %+.3f%%", 'A' + k, want * 100);
+    }
+    deck_tempo_nudge(d, want - d->tempo);
+    p->set = d->tempo; p->range = d->range;
 }
 
 /* faders and knobs: v 0..127 */
@@ -181,9 +411,8 @@ static void action_value(int a, int v) {
         g_midi_fx[a == ACT_B_FX] = f; break;
     }
     case ACT_A_TEMPO: case ACT_B_TEMPO: {
-        Deck *d = &g_eng.deck[a == ACT_B_TEMPO];
-        float f = (v - 64) / 63.f; if (abs(v - 64) <= 1) f = 0; if (f < -1) f = -1;
-        deck_tempo_nudge(d, f * d->range - d->tempo); break;
+        int k = a == ACT_B_TEMPO;
+        tempo_fader(&g_eng.deck[k], k, v); break;
     }
     case ACT_A_EQ_HI: case ACT_A_EQ_MID: case ACT_A_EQ_LOW:
     case ACT_B_EQ_HI: case ACT_B_EQ_MID: case ACT_B_EQ_LOW: {
@@ -193,6 +422,9 @@ static void action_value(int a, int v) {
     }
     case ACT_CUE_MIX: g_eng.cue_mix = x; g_set.cue_mix = (int)lroundf(x * 100); break;
     case ACT_CUE_VOL: g_eng.cue_level = x; g_set.cue_level = (int)lroundf(x * 100); break;
+    case ACT_SMP_GAIN: g_smp_gain = x * 2.f; break;               /* 0..2, centre = unity */
+    case ACT_A_TRIM: case ACT_B_TRIM:                               /* centre detent = 0 dB */
+        g_eng.deck[a == ACT_B_TRIM].trim = abs(v - 64) <= 1 ? 0.5f : x; break;
     }
 }
 
@@ -227,7 +459,7 @@ static int pad_count(int act) {
 int mapping_assign_pad(int act, int layer, int btn, char *msg, size_t n) {
     msg[0] = 0;
     if (act <= 0 || act >= NACT) return 0;
-    if (action_continuous(act)) { snprintf(msg, n, "This one is for a MIDI fader or knob"); return 0; }
+    if (action_continuous(act)) { snprintf(msg, n, action_continuous(act) == 2 ? "This one is for a jog wheel" : "This one is for a MIDI fader or knob"); return 0; }
     if (btn == B_SELECT) { snprintf(msg, n, "SELECT is the layer key -- pick another button"); return 0; }
     if (layer == 1 && btn == B_START) { snprintf(msg, n, "SELECT + START always quits"); return 0; }
     int prev = g_pad_map[layer][btn];
@@ -320,8 +552,25 @@ static int    g_learn = -1;
 static uint8_t g_st, g_d[2]; static int g_need, g_have, g_sysex;
 static uint8_t g_ccbtn[16][128];                      /* last CC value, for CC used as a button */
 
+static int    g_learn_row;                         /* learning a numbered row: carry on with the next one */
+static struct { int type, ch, num; double until; } g_learned;   /* ignore the message just learned for a moment */
+
+/* numbered rows that can be learned in one go: first action and length */
+static int act_row(int a, int *first) {
+    static const int ROWS[][2] = {
+        { ACT_A_HOTCUE_1, 8 }, { ACT_A_HOTCUE_DEL_1, 8 }, { ACT_B_HOTCUE_1, 8 }, { ACT_B_HOTCUE_DEL_1, 8 }, { ACT_SMP_1, 16 },
+    };
+    for (size_t i = 0; i < sizeof ROWS / sizeof ROWS[0]; i++)
+        if (a >= ROWS[i][0] && a < ROWS[i][0] + ROWS[i][1]) { *first = ROWS[i][0]; return ROWS[i][1]; }
+    return 0;
+}
+
 const char *mapping_midi_device(void) { return g_mfd >= 0 ? g_mname : NULL; }
-void mapping_midi_learn(int act) { g_learn = act; }
+void mapping_midi_learn(int act) {
+    int first;
+    g_learn = act;
+    g_learn_row = act > 0 && act_row(act, &first) && act == first;   /* started at #1: the whole row */
+}
 int  mapping_midi_learning(void) { return g_learn; }
 
 static void midi_open(void) {
@@ -330,17 +579,31 @@ static void midi_open(void) {
         g_st = 0; g_have = 0; g_sysex = 0;
         od2_log("midi: opened %s", g_mname);
         ui_toast("MIDI: %s connected", g_mname);
+        midiout_connect(g_mname, 1);                  /* its lights, when it has an output port (retried in midiout_frame) */
     }
 }
 
 static void midi_message(int type, int ch, int num, int val) {
     /* type 1 note on, 0 note off, 2 CC */
+    int t0 = type == 2 ? 2 : 1;
+    if (now_seconds() < g_learned.until && g_learned.type == t0 && g_learned.ch == ch && g_learned.num == num) {
+        if (type == 2 || type == 1) g_learned.until = now_seconds() + 0.4;   /* a wheel still turning, a pad bouncing */
+        return;
+    }
+    if (g_learn > 0 && action_continuous(g_learn) == 2 && type != 2) return;   /* a jog learns its CC, not the touch note */
     if (g_learn > 0 && (type == 1 || type == 2)) {
         int t = type == 1 ? 1 : 2;
         for (int a = 1; a < NACT; a++)
             if (g_midi_map[a].type == t && g_midi_map[a].ch == ch && g_midi_map[a].num == num) memset(&g_midi_map[a], 0, sizeof g_midi_map[a]);
         g_midi_map[g_learn].type = (uint8_t)t; g_midi_map[g_learn].ch = (uint8_t)ch; g_midi_map[g_learn].num = (uint8_t)num;
         char b[48]; midi_bind_text(&g_midi_map[g_learn], b, sizeof b);
+        g_learned.type = t; g_learned.ch = ch; g_learned.num = num; g_learned.until = now_seconds() + 0.4;
+        int first, len = act_row(g_learn, &first);
+        if (g_learn_row && len && g_learn + 1 < first + len) {    /* "learn the rest of the row" */
+            g_learn++;
+            ui_toast("%s -> %s   \xC2\xB7   now press pad %d (any button stops)", b, action_name(g_learn - 1), g_learn - first + 1);
+            return;
+        }
         ui_toast("%s -> %s", b, action_name(g_learn));
         g_learn = -1;
         return;
@@ -349,7 +612,8 @@ static void midi_message(int type, int ch, int num, int val) {
     for (int a = 1; a < NACT; a++) {
         MidiBind *m = &g_midi_map[a];
         if (m->type != t || m->ch != ch || m->num != num) continue;
-        if (action_continuous(a)) action_value(a, type == 0 ? 0 : val);
+        if (action_continuous(a) == 2) { if (type == 2) action_rel(a, rel_delta(a, val)); }
+        else if (action_continuous(a)) action_value(a, type == 0 ? 0 : val);
         else if (t == 1) { if (type == 1) action_down(a); else action_up(a); }
         else {                                        /* CC as a button: crossing 64 */
             int was = g_ccbtn[ch][num] >= 64, now = val >= 64;
@@ -371,12 +635,29 @@ static void midi_bytes(const uint8_t *buf, int r) {
         if (g_have < g_need) continue;
         g_have = 0;                                   /* running status keeps g_st */
         int hi = g_st & 0xF0, ch = g_st & 0x0F;
+        if (hi == 0x90 || hi == 0x80) midiout_input_note(g_st, g_d[0]);   /* FLX4: echo pad-mode presses first */
         if (hi == 0x90) midi_message(g_d[1] ? 1 : 0, ch, g_d[0], g_d[1]);
         else if (hi == 0x80) midi_message(0, ch, g_d[0], 0);
         else if (hi == 0xB0) midi_message(2, ch, g_d[0], g_d[1]);
     }
 }
 void mapping_midi_inject(const uint8_t *b, int n) { midi_bytes(b, n); }
+
+/* test scripts: learn=KEY starts MIDI learn for an action */
+int mapping_learn_key(const char *key) { int a = act_by_key(key); if (a) mapping_midi_learn(a); return a; }
+
+/* test scripts: act=KEY (press + release), act=KEY=1 / act=KEY=0 (hold / release a button),
+ * act=KEY=0..127 for faders and knobs, act=KEY=64+-n for jog wheels, act=BROWSE_SCROLL=1 / =127 for the browse knob (CRATE_SCROLL alike) */
+int mapping_run_action(const char *key, int value) {
+    int a = act_by_key(key);
+    if (!a) return 0;
+    if (action_continuous(a) == 2) action_rel(a, rel_delta(a, value));
+    else if (action_continuous(a)) action_value(a, value < 0 ? 0 : value > 127 ? 127 : value);
+    else if (value < 0) { action_down(a); action_up(a); }
+    else if (value > 0) action_down(a);
+    else action_up(a);
+    return 1;
+}
 
 /* returns the number of MIDI bytes handled (the main loop treats them as input) */
 int mapping_midi_poll(void) {
@@ -392,6 +673,7 @@ int mapping_midi_poll(void) {
         if (r < 0) {
             od2_log("midi: %s gone", g_mname);
             ui_toast("MIDI: %s disconnected", g_mname);
+            midiout_disconnect(0);
             plat_midi_close(); g_mfd = -1; g_mscan = now;
             return total;
         }

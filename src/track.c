@@ -1,5 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Decoding, tags, the per-deck loader thread and the analysis cache. */
 #define _GNU_SOURCE
 #include "od2.h"
@@ -197,6 +198,13 @@ static void from_filename(const char *path, char *title, size_t tn, char *artist
     else if (!title[0]) snprintf(title, tn, "%s", tmp);
 }
 
+void tags_from_filename(const char *path, char *title, size_t tn, char *artist, size_t an) {
+    title[0] = artist[0] = 0;
+    from_filename(path, title, tn, artist, an);
+}
+
+/* ID3v2.3 / 2.4 title, artist and key. Frame by frame: only the three text
+ * frames are read, everything else (cover art can be megabytes) is skipped. */
 void read_tags(const char *path, char *title, size_t tn, char *artist, size_t an, char *key, size_t kn) {
     title[0] = artist[0] = key[0] = 0;
     FILE *f = fopen(path, "rb");
@@ -205,27 +213,33 @@ void read_tags(const char *path, char *title, size_t tn, char *artist, size_t an
         if (fread(h, 1, 10, f) == 10 && !memcmp(h, "ID3", 3) && (h[3] == 3 || h[3] == 4)) {
             int ver = h[3];
             uint32_t size = (h[6] & 127) << 21 | (h[7] & 127) << 14 | (h[8] & 127) << 7 | (h[9] & 127);
-            if (size > 0 && size < 8 * 1024 * 1024) {
-                unsigned char *buf = malloc(size);
-                if (buf && fread(buf, 1, size, f) == size) {
-                    uint32_t p = 0;
-                    if (h[5] & 0x40 && size > 4) {         /* extended header */
-                        uint32_t es = ver == 4 ? ((buf[0] & 127) << 21 | (buf[1] & 127) << 14 | (buf[2] & 127) << 7 | (buf[3] & 127))
-                                               : (buf[0] << 24 | buf[1] << 16 | buf[2] << 8 | buf[3]) + 4;
-                        p = es;
-                    }
-                    while (p + 10 <= size && buf[p]) {
-                        const unsigned char *fr = buf + p;
-                        uint32_t fs = ver == 4 ? ((fr[4] & 127) << 21 | (fr[5] & 127) << 14 | (fr[6] & 127) << 7 | (fr[7] & 127))
-                                               : (uint32_t)(fr[4] << 24 | fr[5] << 16 | fr[6] << 8 | fr[7]);
-                        if (fs == 0 || p + 10 + fs > size) break;
-                        if (!memcmp(fr, "TIT2", 4)) id3_text(fr + 10, fs, title, tn);
-                        else if (!memcmp(fr, "TPE1", 4)) id3_text(fr + 10, fs, artist, an);
-                        else if (!memcmp(fr, "TKEY", 4)) id3_text(fr + 10, fs, key, kn);
-                        p += 10 + fs;
-                    }
-                }
-                free(buf);
+            uint32_t p = 0;
+            if (h[5] & 0x40 && size > 4) {             /* extended header */
+                unsigned char eh[4];
+                if (fread(eh, 1, 4, f) == 4) {
+                    uint32_t es = ver == 4 ? ((eh[0] & 127) << 21 | (eh[1] & 127) << 14 | (eh[2] & 127) << 7 | (eh[3] & 127))
+                                           : (uint32_t)(eh[0] << 24 | eh[1] << 16 | eh[2] << 8 | eh[3]) + 4;
+                    p = es;
+                    if (es < 4 || es > size || fseek(f, (long)(10 + es), SEEK_SET) != 0) p = size;
+                } else p = size;
+            }
+            int got = 0;
+            unsigned char fr[10], txt[2048];
+            while (p + 10 <= size && got < 3 && fread(fr, 1, 10, f) == 10 && fr[0]) {
+                uint32_t fs = ver == 4 ? ((fr[4] & 127) << 21 | (fr[5] & 127) << 14 | (fr[6] & 127) << 7 | (fr[7] & 127))
+                                       : (uint32_t)(fr[4] << 24 | fr[5] << 16 | fr[6] << 8 | fr[7]);
+                if (fs == 0 || fs > size - p - 10) break;   /* p + 10 <= size here: no uint32 wrap (a corrupt v2.3 size looped forever) */
+                char *dst = NULL; size_t dn = 0;
+                if (!memcmp(fr, "TIT2", 4)) { dst = title; dn = tn; }
+                else if (!memcmp(fr, "TPE1", 4)) { dst = artist; dn = an; }
+                else if (!memcmp(fr, "TKEY", 4)) { dst = key; dn = kn; }
+                if (dst && fs <= sizeof txt) {
+                    if (fread(txt, 1, fs, f) != fs) break;
+                    id3_text(txt, (int)fs, dst, dn); got++;
+                } else if (fs > 0x7FFFFFFF || fseek(f, (long)fs, SEEK_CUR) != 0) break;   /* long is 32-bit on Windows */
+                uint32_t np = p + 10 + fs;
+                if (np <= p) break;                     /* p only ever moves forward */
+                p = np;
             }
         }
         fclose(f);
@@ -259,6 +273,18 @@ typedef struct {
     uint32_t wave_cols;
 } CacheHdr;
 
+/* After the waveform an optional key trailer ("OD2K", int32 key 0-24): it is
+ * there once key detection ran for the track (key 0 = no key found). Caches
+ * written before it have none: they load as before, with key_done 0, and the
+ * track gets a key the next time it is analysed or loaded (key only, the rest
+ * of the cache is kept). */
+#define KEY_MAGIC "OD2K"
+typedef struct { char magic[4]; int32_t key; } KeyTrailer;
+static void key_trailer_read(FILE *f, AnalysisResult *r) {
+    KeyTrailer kt;
+    if (fread(&kt, sizeof kt, 1, f) == 1 && !memcmp(kt.magic, KEY_MAGIC, 4) && kt.key >= 0 && kt.key <= 24) { r->key = kt.key; r->key_done = 1; }
+}
+
 static void grid_file(const char *dir, const char *path, char *out, size_t n) {
     cache_file(dir, path, out, n);
     size_t l = strlen(out);
@@ -290,6 +316,69 @@ void grid_override_save(const char *dir, const char *path, double bpm, double fb
     if (fclose(f) == 0) plat_replace_file(tmp, fn); else remove(tmp);
 }
 
+/* ---- cue points: <cache>/<hash>.cues ("cue = s", "hotcue N = s") ---------- */
+/* keyed by the full path only (not size / date like the analysis cache), so
+ * editing a track's tags keeps its cues: <cache>/p<hash of the path>.cues */
+static void cues_file(const char *dir, const char *path, char *out, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (const char *c = path; *c; c++) {
+        unsigned char ch = (unsigned char)(*c == '\\' ? '/' : *c);
+#if defined(_WIN32)
+        if (ch >= 'A' && ch <= 'Z') ch += 32;        /* Windows paths ignore case */
+#endif
+        h ^= ch; h *= 1099511628211ULL;
+    }
+    snprintf(out, n, "%s/p%016llx.cues", dir, (unsigned long long)h);
+}
+/* first version: keyed like the analysis cache (name + size + date) */
+static void cues_file_old(const char *dir, const char *path, char *out, size_t n) {
+    cache_file(dir, path, out, n);
+    size_t l = strlen(out);
+    if (l > 4 && !strcmp(out + l - 4, ".od2")) snprintf(out + l - 4, n - (l - 4), ".cues");
+}
+
+static int cues_read(const char *fn, Track *t) {
+    FILE *f = fopen(fn, "r");
+    if (!f) return 0;
+    char line[128]; int i; double v;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, " hotcue %d = %lf", &i, &v) == 2) { if (i >= 1 && i <= 8 && isfinite(v) && v >= 0 && v < 86400) t->hotcue[i - 1] = v; }
+        else if (sscanf(line, " cue = %lf", &v) == 1 && isfinite(v) && v >= 0 && v < 86400) t->saved_cue = v;
+    }
+    fclose(f);
+    return 1;
+}
+
+static char g_cache_dir[1024];
+
+static void cues_load(const char *dir, Track *t) {
+    for (int i = 0; i < 8; i++) t->hotcue[i] = -1;
+    t->saved_cue = -1;
+    char fn[1200]; cues_file(dir, t->path, fn, sizeof fn);
+    if (cues_read(fn, t)) return;
+    cues_file_old(dir, t->path, fn, sizeof fn);
+    if (cues_read(fn, t)) {                           /* move it to the path-keyed name */
+        snprintf(g_cache_dir, sizeof g_cache_dir, "%s", dir);
+        cues_save(t);
+        od2_log("cues: moved %s to the path-keyed name", fn);
+    }
+}
+
+const char *track_cache_dir(void) { return g_cache_dir; }
+
+void cues_save(const Track *t) {
+    if (!g_cache_dir[0] || !t) return;
+    char fn[1200], tmp[1300]; cues_file(g_cache_dir, t->path, fn, sizeof fn);
+    snprintf(tmp, sizeof tmp, "%s.tmp", fn);
+    FILE *f = fopen(tmp, "w");
+    if (!f) { od2_log("cues: cannot write %s", fn); return; }
+    const char *b = strrchr(t->path, '/');
+    fprintf(f, "# decks4all cue points for %s (seconds)\n", b ? b + 1 : t->path);
+    if (t->saved_cue >= 0) fprintf(f, "cue = %.6f\n", t->saved_cue);
+    for (int i = 0; i < 8; i++) if (t->hotcue[i] >= 0) fprintf(f, "hotcue %d = %.6f\n", i + 1, t->hotcue[i]);
+    if (fclose(f) == 0) plat_replace_file(tmp, fn); else remove(tmp);
+}
+
 void grid_override_clear(const char *dir, const char *path) {
     char fn[1200]; grid_file(dir, path, fn, sizeof fn);
     remove(fn);
@@ -317,15 +406,39 @@ int cache_load_raw(const char *dir, const char *path, AnalysisResult *r) {
         r->wave = malloc((size_t)h.wave_cols * NBANDS + 1);
         ok = fread(r->wave, NBANDS, h.wave_cols, f) == h.wave_cols;
         if (!ok) { free(r->wave); r->wave = NULL; }
+        else key_trailer_read(f, r);
     }
     fclose(f);
     return ok ? 0 : -1;
 }
 
+/* the library's lists only need BPM / length: read the header, skip the waveform */
+int cache_load_info(const char *dir, const char *path, AnalysisResult *r) {
+    char fn[1200]; cache_file(dir, path, fn, sizeof fn);
+    FILE *f = fopen(fn, "rb");
+    if (!f) return -1;
+    CacheHdr h;
+    int ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, CACHE_MAGIC, 4) && h.ver == cache_ver() &&
+             h.wave_cols <= (uint32_t)MAX_WAVE_COLS;
+    if (!ok) { fclose(f); return -1; }
+    memset(r, 0, sizeof *r);
+    if (fseek(f, (long)(sizeof h + (size_t)h.wave_cols * NBANDS), SEEK_SET) == 0) key_trailer_read(f, r);
+    fclose(f);
+    r->bpm = h.bpm; r->first_beat = h.first_beat; r->audio_start = h.audio_start;
+    r->default_cue = h.default_cue; r->duration = h.duration; r->confidence = h.confidence;
+    r->wave_gain = h.wave_gain; r->wave_cols = h.wave_cols;
+    double b, o;
+    if (grid_override_load(dir, path, &b, &o)) { r->bpm = b; r->first_beat = o; r->user_grid = 1; }
+    return 0;
+}
+
 void cache_save(const char *dir, const char *path, const AnalysisResult *r) {
+    /* the library worker and a deck loader can save the same track at once
+     * (cache_set_key too): each write gets its own temporary file */
+    static _Atomic unsigned tmp_seq;
     char fn[1200], tmp[1300];
     cache_file(dir, path, fn, sizeof fn);
-    snprintf(tmp, sizeof tmp, "%s.tmp", fn);
+    snprintf(tmp, sizeof tmp, "%s.%u.tmp", fn, atomic_fetch_add(&tmp_seq, 1));
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
     CacheHdr h; memset(&h, 0, sizeof h);
@@ -335,13 +448,24 @@ void cache_save(const char *dir, const char *path, const AnalysisResult *r) {
     h.wave_gain = r->wave_gain; h.wave_cols = r->wave_cols;
     int ok = fwrite(&h, sizeof h, 1, f) == 1 &&
              (r->wave_cols == 0 || fwrite(r->wave, NBANDS, r->wave_cols, f) == (size_t)r->wave_cols);
+    if (ok && r->key_done) {
+        KeyTrailer kt; memcpy(kt.magic, KEY_MAGIC, 4); kt.key = r->key >= 0 && r->key <= 24 ? r->key : 0;
+        ok = fwrite(&kt, sizeof kt, 1, f) == 1;
+    }
     ok &= fclose(f) == 0;
     if (ok) plat_replace_file(tmp, fn); else remove(tmp);
 }
 
+void cache_set_key(const char *dir, const char *path, int key) {
+    AnalysisResult r;
+    if (cache_load_raw(dir, path, &r) != 0) return;       /* no cache (yet): the analysis writes one */
+    r.key = key; r.key_done = 1;
+    cache_save(dir, path, &r);
+    free(r.wave);
+}
+
 /* ---- tracks ------------------------------------------------------------ */
 
-static char g_cache_dir[1024];
 extern _Atomic int g_loaders;          /* library.c pauses while > 0 */
 
 void track_retain(Track *t) { if (t) atomic_fetch_add(&t->refs, 1); }
@@ -380,6 +504,9 @@ static int loader_main(void *p) {
         return 0;
     }
     Analyzer *an = cached ? NULL : analyzer_new(t->rate, t);
+    if (an && t->key_need) analyzer_want_key(an, 1);
+    KeyDet *kd = cached && t->key_need ? keydet_new(t->rate) : NULL;   /* analysis cached, key not: the key only */
+    double kd_ms = 0;
     int16_t buf[4096 * 2];
     int64_t f = 0;
     while (!atomic_load(&t->cancel)) {
@@ -397,6 +524,7 @@ static int loader_main(void *p) {
             done += take;
         }
         if (an) analyzer_feed(an, buf, (int)done);
+        if (kd) { double k0 = now_seconds(); keydet_feed(kd, buf, (int)done); kd_ms += (now_seconds() - k0) * 1000; }
         f += done;
         atomic_store_explicit(&t->frames_ready, f, memory_order_release);
         if (done < n) break;                                /* too long */
@@ -407,6 +535,19 @@ static int loader_main(void *p) {
     atomic_store_explicit(&t->decode_state, cancelled ? -1 : 1, memory_order_release);
     od2_log("load: %s decoded %.1f s of audio in %.2f s%s", t->title, (double)f / t->rate,
             now_seconds() - t0, cancelled ? " (cancelled)" : "");
+    if (kd) {
+        if (!cancelled) {
+            double conf; double k0 = now_seconds();
+            int key = keydet_finish(kd, &conf);
+            kd_ms += (now_seconds() - k0) * 1000;
+            cache_set_key(g_cache_dir, t->path, key);
+            if (key && !atomic_load(&t->key_id)) { atomic_store(&t->key_src, KEYSRC_DETECTED); atomic_store(&t->key_id, key); }
+            library_note_key(t->path, key, KEYSRC_DETECTED);
+            char kb[8]; key_text_in(key, KEYN_CAMELOT, kb, sizeof kb);
+            od2_log("key: %s -> %s (detected on load, %.0f ms, conf %.3f)", t->title, key ? kb : "none", kd_ms, conf);
+        }
+        keydet_free(kd);
+    }
 
     if (an) {
         if (!cancelled) {
@@ -416,9 +557,11 @@ static int loader_main(void *p) {
                 double gb, go;                      /* a hand-made grid wins */
                 if (grid_override_load(g_cache_dir, t->path, &gb, &go)) { r.bpm = gb; r.first_beat = go; r.user_grid = 1; }
                 apply_result(t, &r);
+                if (r.key_done && r.key && !atomic_load(&t->key_id)) { atomic_store(&t->key_src, KEYSRC_DETECTED); atomic_store(&t->key_id, r.key); }
                 library_note(t->path, &r);
                 od2_log("analysis: %s  %.2f BPM  first beat %.3f s  cue %.3f s  (conf %.2f)",
                         t->title, r.bpm, r.first_beat, r.default_cue, r.confidence);
+                if (r.key_done) { char kb[8]; key_text_in(r.key, KEYN_CAMELOT, kb, sizeof kb); od2_log("key: %s -> %s (detected with the analysis, conf %.3f)", t->title, r.key ? kb : "none", r.key_conf); }
             } else {
                 t->audio_start = r.audio_start; t->default_cue = r.audio_start; t->wave_gain = r.wave_gain;
                 atomic_store(&t->analysed, -1);
@@ -439,17 +582,23 @@ Track *track_load(const char *path, int rate, const char *cache_dir) {
     read_tags(path, t->title, sizeof t->title, t->artist, sizeof t->artist, t->key, sizeof t->key);
     t->rate = rate;
     t->wave_gain = 2.f;
+    cues_load(cache_dir, t);
     t->wave = calloc((size_t)MAX_WAVE_COLS, NBANDS);
     atomic_store(&t->refs, 2);                       /* caller + loader */
 
     AnalysisResult r;
+    int detected = 0, key_done = 0;
     if (cache_load(cache_dir, path, &r) == 0) {
         int n = r.wave_cols < MAX_WAVE_COLS ? r.wave_cols : MAX_WAVE_COLS;
         memcpy(t->wave, r.wave, (size_t)n * NBANDS);
         atomic_store(&t->wave_cols, n);
         apply_result(t, &r);
+        detected = r.key; key_done = r.key_done;
         free(r.wave);
     }
+    int src, key = key_resolve(t->key, path, detected, &src);   /* tag > Mixxx > detected */
+    atomic_store(&t->key_id, key); atomic_store(&t->key_src, src);
+    t->key_need = !key && !key_done;
     t->thread = SDL_CreateThread(loader_main, "od2-loader", t);
     if (t->thread) SDL_DetachThread(t->thread);
     else { atomic_store(&t->decode_state, -1); track_release(t); }

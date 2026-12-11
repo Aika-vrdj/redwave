@@ -1,5 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* decks4all: entry point, pad input, frame loop, offline test mode. */
 #define _GNU_SOURCE
 #include "od2.h"
@@ -46,6 +47,8 @@ const char *BNAME[B_COUNT] = { "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELE
                                "L3", "R3", "UP", "DOWN", "LEFT", "RIGHT" };
 static int    g_map[64];
 static int    g_held[B_COUNT];
+static int    g_kb_held[B_COUNT];                 /* held from the keyboard (released when the deck window loses focus) */
+static double g_deck_focus_at = -10;              /* when the deck window last gained focus (Esc guard) */
 static Uint32 g_down_at[B_COUNT], g_repeat_at[B_COUNT];
 static int    g_axis[4];
 static double g_last_input;              /* idle throttling: last button / stick activity */
@@ -100,8 +103,20 @@ static void load_to(int k) {
         browse_to(p, NULL); return;
     }
     Deck *d = &g_eng.deck[k];
-    if (d->playing) { ui_toast("DECK %c is playing -- pause it to load", 'A' + k); return; }
     LibEntry *e = &g_lib.e[g_ui.sel];
+    if (!e->missing && !e->info) {                    /* not checked by the worker yet: one stat now */
+        struct stat st;
+        if (stat(e->path, &st) != 0 || !S_ISREG(st.st_mode)) {   /* the worker reads these under g_lib.mu */
+            SDL_LockMutex(g_lib.mu); e->missing = 1; e->state = -1; g_lib.nmissing++; SDL_UnlockMutex(g_lib.mu);
+        }
+    }
+    if (e->missing) {                                 /* a crate's track whose file is not there: never load */
+        ui_toast("MISSING: %s -- the file is not on disk", e->title);
+        if (helper_visible()) helper_toast("Missing file -- not loaded");
+        od2_log("load: refused, missing %s", e->path);
+        return;
+    }
+    if (d->playing) { ui_toast("DECK %c is playing -- pause it to load", 'A' + k); return; }
     Track *t = track_load(e->path, g_eng.rate, g_cache);
     deck_load(d, t);
     g_pending_cue[k] = 1;
@@ -109,16 +124,42 @@ static void load_to(int k) {
     ui_toast("DECK %c: %s", 'A' + k, e->title);
 }
 
+/* shared with the helper window and the BROWSE_* / LOAD_* actions */
+static int sel_ok(void) {
+    if (g_lib.n <= 0) return 0;
+    if (g_ui.sel < 0) g_ui.sel = 0;
+    if (g_ui.sel >= g_lib.n) g_ui.sel = g_lib.n - 1;
+    return 1;
+}
+void browse_back(void) {
+    if (g_lib.src == LIBSRC_LIST) { source_folders(); return; }   /* a crate: back to the folders */
+    if (g_lib.n > 0 && g_lib.e[0].kind == LIB_UP) {   /* up a folder, keeping the one we came from selected */
+        char up[1024], from[1024];
+        snprintf(up, sizeof up, "%s", g_lib.e[0].path); snprintf(from, sizeof from, "%s", g_lib.root);
+        browse_to(up, from);
+    }
+}
+/* the helper's search hides the selected row: never act on what cannot be seen */
+static int sel_hidden(void) {
+    if (!helper_hides_sel()) return 0;
+    ui_toast("Clear the search first (Esc in the library window)");
+    return 1;
+}
+void browse_open(void) {
+    if (!sel_ok() || sel_hidden()) return;
+    if (g_lib.e[g_ui.sel].kind == LIB_UP) browse_back();
+    else if (g_lib.e[g_ui.sel].kind == LIB_DIR) load_to(0);          /* opens it */
+}
+void browse_load(int k) {
+    if (!sel_ok() || sel_hidden()) return;
+    if (g_lib.e[g_ui.sel].kind == LIB_UP) browse_back();   /* keeps the folder we came from selected */
+    else load_to(k & 1);
+}
+
 static void browser_press(int b) {
     switch (b) {
     case B_RIGHT: if (g_lib.n > 0 && g_lib.e[g_ui.sel].kind != LIB_TRACK) load_to(0); break;
-    case B_LEFT:
-        if (g_lib.n > 0 && g_lib.e[0].kind == LIB_UP) {   /* up a folder, keeping the one we came from selected */
-            char up[1024], from[1024];
-            snprintf(up, sizeof up, "%s", g_lib.e[0].path); snprintf(from, sizeof from, "%s", g_lib.root);
-            browse_to(up, from);
-        }
-        break;
+    case B_LEFT: browse_back(); break;
     case B_UP:    g_ui.sel--; break;
     case B_DOWN:  g_ui.sel++; break;
     case B_L1:    g_ui.sel -= 10; break;
@@ -129,13 +170,21 @@ static void browser_press(int b) {
     case B_A:     deck_play(&g_eng.deck[1]); break;
     case B_START: g_ui.browser = 0; break;
     case B_R2:    g_ui.settings = 1; break;
-    case B_L2:    if (g_lib.n > 0 && g_lib.e[g_ui.sel].kind == LIB_TRACK) editor_open(g_lib.e[g_ui.sel].path, g_cache); break;
+    case B_L2:    if (g_lib.n > 0 && g_lib.e[g_ui.sel].kind == LIB_TRACK && !g_lib.e[g_ui.sel].missing) editor_open(g_lib.e[g_ui.sel].path, g_cache); break;
     }
     if (g_ui.sel < 0) g_ui.sel = 0;
     if (g_ui.sel >= g_lib.n) g_ui.sel = g_lib.n - 1;
 }
 
 /* ---- settings submenus ------------------------------------------------------- */
+/* the mapping menu's selection (g_ui.sub_sel, an action) moved by d shown rows;
+ * +-1 wraps, bigger steps stop at the ends; hidden actions are skipped */
+static void map_sel_step(int d) {
+    int n = mapping_menu_rows(), r = mapping_menu_row(g_ui.sub_sel) + d;
+    if (d == 1 || d == -1) r = (r + n) % n;
+    else r = r < 0 ? 0 : r >= n ? n - 1 : r;
+    g_ui.sub_sel = mapping_menu_act(r);
+}
 static void mapping_menu_press(int b) {
     char m[200];
     int act = g_ui.sub_sel;                          /* row 0 = reset, row k = action k */
@@ -148,15 +197,16 @@ static void mapping_menu_press(int b) {
     }
     if (mapping_midi_learning() > 0) { mapping_midi_learn(-1); ui_toast("MIDI learn cancelled"); return; }
     switch (b) {
-    case B_UP:   g_ui.sub_sel = (g_ui.sub_sel + NACT - 1) % NACT; g_ui.map_confirm = 0; break;
-    case B_DOWN: g_ui.sub_sel = (g_ui.sub_sel + 1) % NACT; g_ui.map_confirm = 0; break;
-    case B_L1:   g_ui.sub_sel = g_ui.sub_sel - 8 < 0 ? 0 : g_ui.sub_sel - 8; g_ui.map_confirm = 0; break;
-    case B_R1:   g_ui.sub_sel = g_ui.sub_sel + 8 >= NACT ? NACT - 1 : g_ui.sub_sel + 8; g_ui.map_confirm = 0; break;
+    case B_UP:   map_sel_step(-1); g_ui.map_confirm = 0; break;
+    case B_DOWN: map_sel_step(+1); g_ui.map_confirm = 0; break;
+    case B_L1:   map_sel_step(-8); g_ui.map_confirm = 0; break;
+    case B_R1:   map_sel_step(+8); g_ui.map_confirm = 0; break;
     case B_A:
         if (act == 0) {
             if (!g_ui.map_confirm) { g_ui.map_confirm = 1; ui_toast("Press A again to restore the default mapping"); break; }
             mapping_defaults(); g_ui.map_confirm = 0; ui_toast("DEFAULT MAPPING RESTORED");
-        } else if (action_continuous(act)) ui_toast("For a MIDI fader / knob: press X, then move it");
+        } else if (action_continuous(act) == 2) ui_toast(act == ACT_BROWSE_SCROLL || act == ACT_CRATE_SCROLL ? "For the browse knob: press X, then turn it" : "For a jog wheel: press X, then turn it");
+        else if (action_continuous(act)) ui_toast("For a MIDI fader / knob: press X, then move it");
         else { g_ui.map_wait = 1; g_ui.map_wait_until = SDL_GetTicks() + 6000; }
         break;
     case B_X:
@@ -192,13 +242,11 @@ static void settings_close(void) {
     settings_save();
     if (g_ui.reanalyse) {
         g_ui.reanalyse = 0;
-        char d[1024]; snprintf(d, sizeof d, "%s", g_lib.root);
-        int keep = g_ui.sel;
-        library_reopen(d);
-        g_ui.sel = keep < g_lib.n ? keep : 0;
+        source_reload();
+        const char *what = g_lib.src == LIBSRC_LIST ? "crate" : "folder";
         int lo = atomic_load(&g_bpm_lo);
-        if (lo) ui_toast("Re-analysing this folder for %d - %d BPM", lo, 2 * lo);
-        else ui_toast("Re-analysing this folder (BPM range AUTO)");
+        if (lo) ui_toast("Re-analysing this %s for %d - %d BPM", what, lo, 2 * lo);
+        else ui_toast("Re-analysing this %s (BPM range AUTO)", what);
     }
 }
 
@@ -361,6 +409,28 @@ static void release(int b) {
     mapping_pad_release(b);
 }
 
+/* Esc in the deck window only ever backs out, one level per press: a pending
+ * button assignment or MIDI learn, a settings page (mapping, audio routing,
+ * credits), Settings itself (saves, as B does), the grid editor (as B does),
+ * BROWSE (as START does). With nothing open it does nothing -- a stray key
+ * must never end a live set; quitting is the window's X or SELECT + START.
+ * The first such press of a session says so in a toast. */
+static void esc_press(void) {
+    static int told;
+    const char *what = NULL;
+    if (g_ui.settings) {
+        if (g_ui.sub == 1 && g_ui.map_wait) { g_ui.map_wait = 0; ui_toast("Cancelled"); what = "button assignment"; }
+        else if (g_ui.sub == 1 && mapping_midi_learning() > 0) { mapping_midi_learn(-1); ui_toast("MIDI learn cancelled"); what = "MIDI learn"; }
+        else if (g_ui.sub) { what = g_ui.sub == 1 ? "mapping" : g_ui.sub == 2 ? "audio routing" : "credits"; settings_press(B_B); }
+        else { settings_close(); what = "settings"; }
+    }
+    else if (g_ed.open) { editor_close(); what = "grid editor"; }
+    else if (g_ui.browser) { g_ui.browser = 0; what = "browse"; }
+    if (what) { od2_log("main: Esc closed %s", what); return; }
+    od2_log("main: Esc -- nothing open, ignored%s", told ? "" : " (toast: Esc doesn't quit)");
+    if (!told) { told = 1; ui_toast("Esc doesn't quit -- use the window's X"); }
+}
+
 /* Handheld sticks rarely reach full scale (the R36 Ultra tops out near 80 %).
  * The FX amount is scaled by the furthest the stick has been seen to go, so
  * a full push always means full effect -- a full filter cut, for example. */
@@ -423,9 +493,9 @@ static void continuous(float dt) {
             for (int b = B_UP; b <= B_RIGHT; b++)
                 if (g_held[b] && now - g_down_at[b] > 350 && now - g_repeat_at[b] > 90) {
                     g_repeat_at[b] = now;
-                    int n = g_ui.sub == 1 ? NACT : NAUDIO;
                     if (g_ui.sub == 3) { if (b <= B_DOWN) settings_press(b); continue; }
-                    if (b <= B_DOWN) g_ui.sub_sel = (g_ui.sub_sel + (b == B_UP ? n - 1 : 1)) % n;
+                    if (b <= B_DOWN && g_ui.sub == 1) map_sel_step(b == B_UP ? -1 : 1);
+                    else if (b <= B_DOWN) g_ui.sub_sel = (g_ui.sub_sel + (b == B_UP ? NAUDIO - 1 : 1)) % NAUDIO;
                     else if (g_ui.sub == 2 && (g_ui.sub_sel == 5 || g_ui.sub_sel == 6)) audio_row_change(g_ui.sub_sel, b == B_LEFT ? -1 : 1);
                 }
     } else if (g_ui.settings) {
@@ -433,7 +503,8 @@ static void continuous(float dt) {
             if (g_held[b] && now - g_down_at[b] > 350 && now - g_repeat_at[b] > 120) {
                 g_repeat_at[b] = now;
                 if (b <= B_DOWN) g_ui.set_sel = (g_ui.set_sel + (b == B_UP ? NSETTINGS - 1 : 1)) % NSETTINGS;
-                else settings_change(g_ui.set_sel, b == B_LEFT ? -1 : 1);
+                else if (g_ui.set_sel != SET_FEEDS && g_ui.set_sel != SET_LEDS)   /* on / off: once per press */
+                    settings_change(g_ui.set_sel, b == B_LEFT ? -1 : 1);
             }
     } else if (g_ui.browser) {
         for (int b = B_UP; b <= B_DOWN; b++)
@@ -453,18 +524,34 @@ static void continuous(float dt) {
     g_ui.select_held = g_held[B_SELECT];
 }
 
-/* once analysis is known, park a freshly loaded deck on its auto cue */
+/* once analysis is known, park a freshly loaded deck on its auto cue
+ * (or at once on the cue saved for this track) */
+static double g_cue_seen[2] = { -1, -1 };          /* main cue as last saved / loaded, frames */
 static void apply_pending_cues(void) {
     for (int k = 0; k < 2; k++) {
         Deck *d = &g_eng.deck[k];
         if (!g_pending_cue[k] || !d->track) continue;
         int an = atomic_load(&d->track->analysed);
-        if (an == 0) continue;
-        double cs = an == 1 ? d->track->default_cue : d->track->audio_start;
+        if (an == 0 && d->track->saved_cue < 0) continue;
+        double cs = d->track->saved_cue >= 0 ? d->track->saved_cue : an == 1 ? d->track->default_cue : d->track->audio_start;
         engine_lock();
-        if (!d->playing && d->pos < 1 && d->cue < 1) { d->cue = cs * d->track->rate; d->pos = d->cue; }
+        if (!d->playing && d->pos < 1 && d->cue < 1) { d->cue = cs * d->track->rate; d->pos = d->cue; d->mj_target = d->pos; }
         engine_unlock();
         g_pending_cue[k] = 0;
+        g_cue_seen[k] = d->cue;
+    }
+}
+
+/* the main CUE point is kept per track (with the hot cues): save it when the user moves it */
+static void save_moved_cues(void) {
+    static const Track *seen_t[2];
+    for (int k = 0; k < 2; k++) {
+        Deck *d = &g_eng.deck[k];
+        if (d->track != seen_t[k]) { seen_t[k] = d->track; g_cue_seen[k] = d->cue; continue; }
+        if (!d->track || g_pending_cue[k] || d->cue == g_cue_seen[k]) continue;
+        g_cue_seen[k] = d->cue;
+        d->track->saved_cue = d->cue / d->track->rate;
+        cues_save(d->track);
     }
 }
 
@@ -504,14 +591,114 @@ static void setup_paths(const char *arg_music) {
 }
 
 /* the browser moves to another folder (remembered for next time) */
+static void set_source_setting(const char *s) {
+    if (strcmp(g_set.helper_source, s)) { str_copy(g_set.helper_source, sizeof g_set.helper_source, s); helper_settings_dirty(); }
+}
+
 static void browse_to(const char *dir, const char *select_path) {
-    library_reopen(dir);
-    snprintf(g_music, sizeof g_music, "%s", dir);
+    int was_list = g_lib.src == LIBSRC_LIST;
+    char d[1024]; str_copy(d, sizeof d, dir);         /* dir may point into g_lib */
+    library_reopen(d);
+    str_copy(g_music, sizeof g_music, d);
     if (!getenv("OD2_TEST")) save_music_dir();
     g_ui.sel = 0; g_ui.scroll = 0;
     if (select_path) {
         for (int i = 0; i < g_lib.n; i++) if (!strcmp(g_lib.e[i].path, select_path)) { g_ui.sel = i; break; }
     } else if (g_lib.n > 1 && g_lib.e[0].kind == LIB_UP) g_ui.sel = 1;  /* the first thing inside */
+    set_source_setting("folders");
+    if (was_list) helper_source_changed();
+}
+
+/* ---- sources: FOLDERS and the crates ------------------------------------------------
+ * The song list (g_lib) shows the folder browsed last or one crate. g_music
+ * stays the folder, so FOLDERS goes back to it with the track that was
+ * selected there. */
+static char g_folder_sel[1024];                       /* the selected path when FOLDERS was left */
+
+static int g_src_pending = -1;                        /* CRATE_SCROLL / NEXT / PREV: where the knob is (0 FOLDERS, i + 1 crate i) */
+static char g_src_pending_name[CRATE_NAME_MAX + 8];   /* that crate's name: the index can move if crates change meanwhile */
+/* the pending knob position now, found again by the crate's name; -1 none (or the crate is gone) */
+static int src_pending_now(void) {
+    if (g_src_pending <= 0) return g_src_pending;
+    int i = crate_find(g_src_pending_name);
+    return i < 0 ? -1 : i + 1;
+}
+static double g_src_at, g_src_now;                    /* when it last moved; the frame clock */
+#define SOURCE_SETTLE 0.4                              /* seconds the knob must rest before the source opens */
+
+void source_folders(void) {
+    g_src_pending = -1;
+    if (g_lib.src != LIBSRC_LIST) return;
+    char keep[1024]; str_copy(keep, sizeof keep, g_folder_sel);
+    browse_to(g_music, keep[0] ? keep : NULL);
+}
+
+void source_crate(int i) {
+    g_src_pending = -1;
+    if (i < 0 || i >= crates_count()) return;
+    if (g_lib.src == LIBSRC_FOLDER) str_copy(g_folder_sel, sizeof g_folder_sel, g_lib.n > 0 && g_ui.sel >= 0 && g_ui.sel < g_lib.n ? g_lib.e[g_ui.sel].path : "");
+    char name[CRATE_NAME_MAX + 8]; str_copy(name, sizeof name, crate_name(i));
+    int n; const CrateItem *it = crate_items(i, &n);
+    library_open_list(name, it, n);
+    g_ui.sel = 0; g_ui.scroll = 0;
+    char s[CRATE_NAME_MAX + 16]; snprintf(s, sizeof s, "crate:%s", name);
+    set_source_setting(s);
+    helper_source_changed();
+}
+
+int source_index(void) {
+    if (g_lib.src != LIBSRC_LIST) return 0;
+    int i = crate_find(g_lib.src_name);
+    return i < 0 ? 0 : i + 1;
+}
+
+int source_pending(void) { return src_pending_now(); }
+
+/* the crate knob (clamped) and buttons (wrap round). The name shows at once (the
+ * helper's sidebar, or a toast); the source opens when the knob has rested
+ * SOURCE_SETTLE s (source_poll), so turning through ten crates opens one. */
+void source_step(int d, int wrap) {
+    int pn = src_pending_now();
+    int n = crates_count() + 1, cur = pn >= 0 ? pn : source_index(), nx = cur + d;
+    if (wrap) nx = ((nx % n) + n) % n;
+    else nx = nx < 0 ? 0 : nx >= n ? n - 1 : nx;
+    if (nx == cur) return;
+    g_src_pending = nx; g_src_at = g_src_now;
+    str_copy(g_src_pending_name, sizeof g_src_pending_name, nx > 0 ? crate_name(nx - 1) : "");
+    char b[300];
+    if (nx == 0) {
+        const char *m = g_music; for (const char *q = g_music; *q; q++) if ((*q == '/' || *q == '\\') && q[1]) m = q + 1;
+        snprintf(b, sizeof b, "FOLDERS  \xC2\xB7  %.200s", g_music[0] ? m : "all drives");
+    } else snprintf(b, sizeof b, "CRATE  %.200s  \xC2\xB7  %d tracks", crate_name(nx - 1), crate_ntracks(nx - 1));
+    helper_toast("%s", b);                            /* in the helper, or on the deck screen when it is hidden */
+}
+
+/* every frame: open the source the knob stopped on */
+void source_poll(double now) {
+    g_src_now = now;
+    if (g_src_pending < 0 || now - g_src_at < SOURCE_SETTLE) return;
+    int nx = src_pending_now(); g_src_pending = -1;
+    if (nx < 0 || nx > crates_count()) return;          /* its crate was deleted meanwhile */
+    if (nx != source_index()) { if (nx == 0) source_folders(); else source_crate(nx - 1); }
+}
+
+/* the source again (its crate changed on disk / was renamed, or the BPM range changed) */
+void source_reload(void) {
+    if (g_lib.src == LIBSRC_LIST) {
+        int i = crate_find(g_lib.src_name);
+        if (i < 0) { source_folders(); return; }
+        char keep[1024]; str_copy(keep, sizeof keep, g_lib.n > 0 && g_ui.sel >= 0 && g_ui.sel < g_lib.n ? g_lib.e[g_ui.sel].path : "");
+        char name[CRATE_NAME_MAX + 8]; str_copy(name, sizeof name, crate_name(i));
+        int n; const CrateItem *it = crate_items(i, &n);
+        library_open_list(name, it, n);
+        int s = keep[0] ? library_find(keep) : -1;
+        g_ui.sel = s >= 0 ? s : 0;
+    } else {
+        char d[1024]; str_copy(d, sizeof d, g_lib.root);
+        int keep = g_ui.sel;
+        library_reopen(d);
+        g_ui.sel = keep < g_lib.n ? keep : 0;
+    }
 }
 
 /* desktop: a folder (or a track in it) dropped on the window becomes the music folder */
@@ -527,6 +714,15 @@ static void drop_path(const char *p) {
     g_ui.browser = 1;
     ui_toast("Music folder: %d tracks", g_lib.ntracks);
 }
+void browse_drop_path(const char *p) { drop_path(p); }
+
+/* the list source saved last time (helper_source = crate:NAME), if that crate is still there */
+static void restore_source(void) {
+    if (strncmp(g_set.helper_source, "crate:", 6)) return;
+    int i = crate_find(g_set.helper_source + 6);
+    if (i >= 0) { source_crate(i); od2_log("library: back in crate %s", crate_name(i)); }
+    else od2_log("library: crate %s is gone, showing the folder", g_set.helper_source + 6);
+}
 static void load_settings(void) { settings_load(g_data); }
 
 /* ---- offline test mode ----------------------------------------------------
@@ -534,6 +730,9 @@ static void load_settings(void) { settings_load(g_data); }
  * OD2_SCRIPT="0:A.play,0:B.play,2:B.sync,19:shot=/tmp/a.png" OD2_WAV=/tmp/o.wav
  */
 static SDL_Renderer *g_shot_r; static SDL_Surface *g_shot_s;
+static int g_spdlog;                                  /* spdlog=1: log deck speed every block around a brake */
+static double g_test_now;                             /* test time, for the fake MIDI output */
+static int pc_try(int i, void *ctx) { return i != *(int *)ctx; }   /* portcheck: port *ctx is "busy" */
 
 /* ---- screen size ------------------------------------------------------------
  * Logical size from the physical one. 720x720 stays 720x720 (1:1). Short
@@ -566,6 +765,149 @@ static void screenshot(const char *path) {
     od2_log("test: screenshot %s", path);
 }
 
+/* keytest=LIST[|DUMP]: key detection on every file in LIST (one path per line), timed;
+ * DUMP gets the summed spectra for tuning the detector offline. Reads audio only. */
+static void key_test(const char *arg) {
+    char list[1024], dump[1024] = "";
+    str_copy(list, sizeof list, arg);
+    char *bar = strchr(list, '|'); if (bar) { *bar = 0; str_copy(dump, sizeof dump, bar + 1); }
+    FILE *lf = fopen(list, "r");
+    if (!lf) { od2_log("keytest: no list %s", list); return; }
+    FILE *df = dump[0] ? fopen(dump, "wb") : NULL;
+    char line[1100]; int n = 0; double tk = 0, td = 0, taudio = 0;
+    static int16_t buf[4096 * 2];
+    while (fgets(line, sizeof line, lf)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!line[0]) continue;
+        double t0 = now_seconds(), kt = 0; int64_t frames = 0;
+        Decoder *dec = decoder_open(line, g_eng.rate);
+        if (!dec) { od2_log("keytest: cannot open %s", line); continue; }
+        KeyDet *kd = keydet_new(g_eng.rate);
+        int k;
+        while ((k = decoder_read(dec, buf, 4096)) > 0) {
+            double k0 = now_seconds(); keydet_feed(kd, buf, k); kt += now_seconds() - k0;
+            frames += k;
+        }
+        decoder_close(dec);
+        double conf, k0 = now_seconds();
+        int key = keydet_finish(kd, &conf);
+        kt += now_seconds() - k0;
+        double all = now_seconds() - t0;
+        char kb[8]; key_text_in(key, KEYN_CAMELOT, kb, sizeof kb);
+        od2_log("keytest: %2d %-3s conf %.3f  key %4.0f ms  decode %5.0f ms  %.0f s  %s", key, key ? kb : "-", conf, kt * 1000, (all - kt) * 1000,
+                (double)frames / g_eng.rate, line);
+        if (df) { int32_t l = (int32_t)strlen(line); fwrite(&l, 4, 1, df); fwrite(line, 1, l, df); keydet_dump(kd, df); }
+        keydet_free(kd);
+        n++; tk += kt; td += all - kt; taudio += (double)frames / g_eng.rate;
+    }
+    fclose(lf); if (df) fclose(df);
+    if (n) od2_log("keytest: %d tracks, %.0f s of audio: key detection %.1f ms per track (%.2f ms per minute), decoding %.0f ms per track",
+                   n, taudio, tk * 1000 / n, tk * 1000 / (taudio / 60), td * 1000 / n);
+}
+
+/* keys: both decks' keys as the UI sees them */
+static void key_log(void) {
+    static const char *SRC[] = { "none", "tag", "mixxx", "detected" };
+    for (int k = 0; k < 2; k++) {
+        const Deck *d = &g_eng.deck[k];
+        int tk = deck_key(d), ek = deck_key_effective(d);
+        int src = d->track ? atomic_load(&d->track->key_src) : 0;
+        char a[8], b[8], m[8], o[8];
+        key_text_in(tk, KEYN_CAMELOT, a, sizeof a); key_text_in(ek, KEYN_CAMELOT, b, sizeof b);
+        key_text_in(ek, KEYN_MUSICAL, m, sizeof m); key_text_in(ek, KEYN_OPENKEY, o, sizeof o);
+        od2_log("keys: deck %c track %s (%s, tag \"%s\") shift %+d keylock %d tempo %+.3f semis %+.2f -> effective %s / %s / %s  shown \"%s\"  matched %d",
+                'A' + k, tk ? a : "-", SRC[src & 3], d->track ? d->track->key : "", d->key_shift, d->keylock, d->tempo, deck_key_semis(d),
+                ek ? b : "-", ek ? m : "-", ek ? o : "-", key_text(ek), deck_key_matched(d));
+    }
+    od2_log("keys: toast \"%s\"", g_ui.toast);
+}
+
+/* keyparse: every notation of all 24 keys back to the number, and the notations shown */
+static void key_parse_test(void) {
+    static const char *FL[12] = { "C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B" };
+    static const char *SH[12] = { "B#", "C#", "D", "D#", "Fb", "E#", "F#", "G", "G#", "A", "A#", "Cb" };
+    int bad = 0, tried = 0;
+    for (int id = 1; id <= 24; id++) {
+        int mi = id > 12, pc = (id - 1) % 12;
+        char t[5][16], forms[16][32]; int nf = 0;
+        for (int nt = 0; nt < NKEYNOTES; nt++) key_text_in(id, nt, t[nt], sizeof t[nt]);
+        snprintf(forms[nf++], 32, "%s", t[KEYN_CAMELOT]);
+        snprintf(forms[nf++], 32, "%s", t[KEYN_MUSICAL]);
+        snprintf(forms[nf++], 32, "%s", t[KEYN_OPENKEY]);
+        if (strlen(t[KEYN_CAMELOT]) == 2) snprintf(forms[nf++], 32, "0%s", t[KEYN_CAMELOT]);   /* "08A" */
+        snprintf(forms[nf++], 32, "%s%s", FL[pc], mi ? "m" : "");
+        snprintf(forms[nf++], 32, "%s%s", SH[pc], mi ? "m" : "");
+        snprintf(forms[nf++], 32, "%s %s", FL[pc], mi ? "minor" : "major");
+        snprintf(forms[nf++], 32, "%s%s", SH[pc], mi ? "min" : "maj");
+        snprintf(forms[nf++], 32, "%c%s%s", FL[pc][0], FL[pc][1] == 'b' ? "\xE2\x99\xAD" : "", mi ? "m" : "");   /* the flat sign */
+        for (int f = 0; f < nf; f++) {
+            int got = key_parse(forms[f]); tried++;
+            if (got != id) { bad++; od2_log("keyparse: \"%s\" -> %d, want %d", forms[f], got, id); }
+        }
+        od2_log("keyparse: %2d  %-4s %-4s %-4s  rank %2d", id, t[0], t[1], t[2], key_rank(id));
+    }
+    static const char *NOT[] = { "", "X", "Amaj7", "Am7", "13A", "0A", "8C", "H", "unknown", "1", "8", "10", "12", "C#x" };
+    for (size_t i = 0; i < sizeof NOT / sizeof NOT[0]; i++) { tried++; if (key_parse(NOT[i])) { bad++; od2_log("keyparse: \"%s\" should be no key", NOT[i]); } }
+    od2_log("keyparse: %d forms, %d wrong", tried, bad);
+}
+
+/* ---- deck window place and size (desktop) ---------------------------------------
+ * Saved in settings.conf as win_x / win_y / win_w / win_h whenever the plain
+ * window moves or resizes (never while fullscreen, maximized or minimized),
+ * like the helper window's. At start the saved rect goes through
+ * window_clamp() (helper.c) onto a display that still exists; when none holds
+ * it (a monitor was removed) the window is centred on the first display at its
+ * saved size, trimmed to fit. The layout still comes from the default size, so
+ * the decks look exactly as they did when the window was last resized. */
+static int g_win_changed;
+static int win_restore(const SDL_Rect *u, int n, int *x, int *y, int *w, int *h) {   /* 0 none saved, 1 restored, 2 centred */
+    if (g_set.win_w <= 0 || g_set.win_h <= 0) return 0;
+    *x = g_set.win_x; *y = g_set.win_y; *w = g_set.win_w; *h = g_set.win_h;
+    if (*w < 360) *w = 360; if (*h < 300) *h = 300;
+    if (window_clamp(u, n, 32, x, y, w, h)) return 1;
+    SDL_Rect d = n > 0 && u[0].w > 0 && u[0].h > 0 ? u[0] : (SDL_Rect){ 0, 0, 1920, 1080 };
+    if (*w > d.w) *w = d.w; if (*h > d.h - 32) *h = d.h - 32;
+    *x = d.x + (d.w - *w) / 2; *y = d.y + 32 + (d.h - 32 - *h) / 2;
+    return 2;
+}
+static int win_restore_now(int *x, int *y, int *w, int *h) {
+    SDL_Rect u[16]; int n = SDL_GetNumVideoDisplays();
+    if (n > 16) n = 16; if (n < 0) n = 0;
+    for (int d = 0; d < n; d++) if (SDL_GetDisplayUsableBounds(d, &u[d]) != 0) u[d].w = u[d].h = 0;
+    return win_restore(u, n, x, y, w, h);
+}
+static void win_store(SDL_Window *win) {
+    if (!win || (SDL_GetWindowFlags(win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED))) return;
+    int x, y, w, h;
+    SDL_GetWindowPosition(win, &x, &y); SDL_GetWindowSize(win, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    if (x != g_set.win_x || y != g_set.win_y || w != g_set.win_w || h != g_set.win_h) {
+        g_set.win_x = x; g_set.win_y = y; g_set.win_w = w; g_set.win_h = h; g_win_changed = 1;
+    }
+}
+/* winclamp: the restore rule on made-up displays (test mode has no deck window) */
+static void win_clamp_test(void) {
+    static const struct { const char *what; int nd; SDL_Rect d[2]; int x, y, w, h; } T[] = {
+        { "on the only display",      1, { { 0, 0, 1920, 1040 } },                      100, 100, 800, 800 },
+        { "bigger than the display",  1, { { 0, 0, 1280, 680 } },                       100, 100, 1600, 900 },
+        { "title bar above the top",  1, { { 0, 0, 1920, 1040 } },                      300, -50, 800, 600 },
+        { "on the second monitor",    2, { { 0, 0, 1920, 1040 }, { 1920, 0, 1280, 984 } }, 2100, 80, 720, 720 },
+        { "second monitor removed",   1, { { 0, 0, 1920, 1040 } },                      2100, 80, 720, 720 },
+        { "far off, too big",         1, { { 0, 0, 1366, 728 } },                       -5000, 3000, 2000, 1200 },
+        { "monitor left of primary",  2, { { 0, 0, 1920, 1040 }, { -1280, 0, 1280, 984 } }, -1000, 200, 720, 720 },
+    };
+    int sx = g_set.win_x, sy = g_set.win_y, sw = g_set.win_w, sh = g_set.win_h;
+    for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
+        g_set.win_x = T[i].x; g_set.win_y = T[i].y; g_set.win_w = T[i].w; g_set.win_h = T[i].h;
+        int x = 0, y = 0, w = 0, h = 0, r = win_restore(T[i].d, T[i].nd, &x, &y, &w, &h);
+        od2_log("winclamp: %-24s saved %d,%d %dx%d -> %s %d,%d %dx%d", T[i].what, T[i].x, T[i].y, T[i].w, T[i].h,
+                r == 1 ? "kept   " : r == 2 ? "centred" : "none   ", x, y, w, h);
+    }
+    g_set.win_x = 0; g_set.win_w = 0;
+    { int x, y, w, h; od2_log("winclamp: nothing saved -> %s", win_restore(T[0].d, 1, &x, &y, &w, &h) ? "?" : "default size, centred (as before)"); }
+    g_set.win_x = sx; g_set.win_y = sy; g_set.win_w = sw; g_set.win_h = sh;
+}
+
 static void run_cmd(const char *c) {
     Deck *d = NULL;
     if (c[0] == 'A' && c[1] == '.') { d = &g_eng.deck[0]; c += 2; }
@@ -574,11 +916,18 @@ static void run_cmd(const char *c) {
     #define IS(s) (!strncmp(c, s, strlen(s)) && (c[strlen(s)] == 0 || c[strlen(s)] == '='))
     if (d) {
         if (IS("play")) deck_play(d);
+        else if (IS("brake")) deck_brake(d);
+        else if (IS("spin")) atomic_fetch_add(&d->spin_req, 1);   /* backspin, as the stick gesture */
         else if (IS("cue")) deck_cue_down(d);
         else if (IS("cueup")) deck_cue_up(d);
         else if (IS("sync")) deck_sync_toggle(d);
         else if (IS("loop")) deck_loop_toggle(d);
         else if (IS("keylock")) deck_keylock_toggle(d);
+        else if (IS("keyup")) deck_key_shift(d, +1);
+        else if (IS("keydown")) deck_key_shift(d, -1);
+        else if (IS("keyreset")) deck_key_reset(d);
+        else if (IS("keysync")) deck_key_sync(d);
+        else if (IS("keyshift")) deck_key_shift(d, (int)v - d->key_shift);
         else if (IS("tempo")) deck_tempo_nudge(d, v - d->tempo);
         else if (IS("jog")) d->jog = (float)v;
         else if (IS("filter")) { d->filter = (float)v; d->fx_amt[0] = v > 0 ? (float)v : 0; d->fx_amt[1] = v < 0 ? (float)-v : 0; }
@@ -598,7 +947,22 @@ static void run_cmd(const char *c) {
     else if (IS("zoom")) g_ui.zoom = (float)v;
     else if (IS("sel")) g_ui.sel = (int)v;
     else if (IS("settings")) { if (!v && g_ui.settings) settings_close(); else g_ui.settings = (int)v; }
-    else if (IS("waitlib")) { for (int i = 0; i < 1500 && !atomic_load(&g_lib.done); i++) SDL_Delay(20); }
+    else if (IS("waitlib")) library_wait(30000);
+    else if (IS("keys")) key_log();
+    else if (IS("keyparse")) key_parse_test();
+    else if (IS("keylib")) {                          /* the song list's keys and where they came from */
+        static const char *SRC[] = { "none", "tag", "mixxx", "detected" };
+        library_poll();
+        for (int i = 0; i < g_lib.n; i++) {
+            const LibEntry *e = &g_lib.e[i];
+            if (e->kind != LIB_TRACK) continue;
+            char kb[8]; key_text_in(e->key_id, KEYN_CAMELOT, kb, sizeof kb);
+            od2_log("keylib: %-4s %-8s tag \"%s\" shown \"%s\"  %s", e->key_id ? kb : "-", SRC[e->key_src & 3], e->key, e->key_id ? key_text(e->key_id) : e->key, e->rel);
+        }
+    }
+    else if (IS("keytest")) key_test(eq ? eq + 1 : "");
+    else if (IS("keynote")) g_set.key_notation = (int)v >= 0 && (int)v < NKEYNOTES ? (int)v : 0;
+    else if (IS("libwait")) { double t0 = now_seconds(); library_wait((int)v); od2_log("libwait: %.0f ms real time, worker %s", (now_seconds() - t0) * 1000, atomic_load(&g_lib.done) ? "done" : "busy"); }   /* up to N ms of real time for the worker */
     else if (IS("bpmrange")) { g_set.bpm_range = (int)v; atomic_store(&g_bpm_lo, v > 0 ? 50 + 10 * (int)v : 0); g_ui.reanalyse = 1; }
     else if (IS("setsel")) g_ui.set_sel = (int)v;
     else if (IS("xcurve")) { g_set.xcurve = (int)v; g_eng.xcurve = (int)v; }
@@ -619,6 +983,52 @@ static void run_cmd(const char *c) {
     else if (IS("cuelvl")) { g_set.cue_level = (int)v; g_eng.cue_level = v / 100.f; }
     else if (IS("mono")) { g_set.master_mono = (int)v; g_eng.master_mono = (int)v; }
     else if (IS("subsel")) g_ui.sub_sel = (int)v;
+    else if (IS("maplist")) {                         /* the mapping menu as shown: row, action, label */
+        int n = mapping_menu_rows();
+        for (int r = 1; r < n; r++) { int a = mapping_menu_act(r); od2_log("maplist: %3d %-16s %s", r, mapping_action_key(a), action_name(a)); }
+        int h = 0; for (int a = 1; a < NACT; a++) h += action_hidden(a);
+        od2_log("maplist: %d rows shown (+ restore defaults), %d of %d actions hidden", n - 1, h, NACT - 1);
+    }
+    else if (IS("mapstep")) { map_sel_step((int)v); od2_log("mapstep: %+d -> %s (row %d)", (int)v, mapping_action_key(g_ui.sub_sel), mapping_menu_row(g_ui.sub_sel)); }
+    else if (!strncmp(c, "act=", 4)) {               /* act=SMP_1, act=SMP_GAIN=64: any mapping.conf action */
+        char k[32]; int val = -1; snprintf(k, sizeof k, "%s", c + 4);
+        char *e2 = strchr(k, '='); if (e2) { *e2 = 0; val = atoi(e2 + 1); }
+        if (!mapping_run_action(k, val)) od2_log("test: unknown action %s", k);
+    }
+    else if (IS("smp")) od2_log("smp: bank %d, %d slots loaded, %d voices started, gain %.2f",
+                                g_smp_bank + 1, atomic_load(&g_smp_loaded), sampler_voices_started(), g_smp_gain);
+    else if (IS("cues")) for (int k = 0; k < 2; k++) {   /* log both decks' cue points */
+        const Deck *dd = &g_eng.deck[k]; char cb[200] = ""; if (!dd->track) continue;
+        for (int i = 0; i < 8; i++) if (dd->track->hotcue[i] >= 0) snprintf(cb + strlen(cb), sizeof cb - strlen(cb), " %d:%.3f", i + 1, dd->track->hotcue[i]);
+        od2_log("cues: %c pos %.3f play %d cue %.3f hot%s", 'A' + k, deck_seconds(dd), dd->playing, dd->cue / dd->track->rate, cb[0] ? cb : " none");
+    }
+    else if (IS("grid")) for (int k = 0; k < 2; k++) {   /* log both decks' beat grids and .grid files */
+        const Deck *dd = &g_eng.deck[k]; double b, o; if (!dd->track) continue;
+        int f = grid_override_load(g_cache, dd->track->path, &b, &o);
+        od2_log("grid: %c pos %.4f bpm %.4f first_beat %.4f | file %s%.4f", 'A' + k, deck_seconds(dd), dd->track->bpm, dd->track->first_beat, f ? "" : "none ", f ? o : 0.0);
+    }
+    else if (IS("deckpos")) for (int k = 0; k < 2; k++) {   /* position in frames, beat length, sync / tempo / key shift (beat jump, RESET SYNC) */
+        const Deck *dd = &g_eng.deck[k]; if (!dd->track) continue;
+        od2_log("deckpos: %c pos %.3f frames  beat %.3f frames  bpm %.4f (track %.4f)  sync %d tempo %+.5f shift %+d  key %s",
+                'A' + k, dd->pos, dd->track->bpm > 0 ? 60.0 / dd->track->bpm * dd->track->rate : 0.0, deck_bpm(dd), dd->track->bpm,
+                dd->sync, dd->tempo, dd->key_shift, deck_key_effective(dd) ? key_text(deck_key_effective(dd)) : "-");
+    }
+    else if (IS("load")) {                            /* A.load is not a deck command: load=K reloads deck K's track (0 A, 1 B) */
+        int k = (int)v & 1; Deck *dd = &g_eng.deck[k];
+        if (dd->track) {
+            char lp[1024]; snprintf(lp, sizeof lp, "%s", dd->track->path);
+            deck_load(dd, track_load(lp, g_eng.rate, g_cache)); g_pending_cue[k] = 1;
+            for (int i = 0; i < 500 && atomic_load(&dd->track->decode_state) == 0; i++) SDL_Delay(10);
+            apply_pending_cues();
+        }
+    }
+    else if (!strncmp(c, "learn=", 6)) { if (!strcmp(c + 6, "off")) mapping_midi_learn(-1); else if (!mapping_learn_key(c + 6)) od2_log("test: unknown action %s", c + 6); }   /* learn=off stops */
+    else if (IS("mapsave")) mapping_save();
+    else if (IS("np")) {                              /* log the current nowplaying.json */
+        char p[1100], l[4096] = ""; snprintf(p, sizeof p, "%s/nowplaying.json", g_data);
+        FILE *f = fopen(p, "r"); if (f) { if (!fgets(l, sizeof l, f)) l[0] = 0; fclose(f); }
+        l[strcspn(l, "\r\n")] = 0; od2_log("np: %s", l);
+    }
     else if (!strncmp(c, "midi=", 5)) {               /* midi=90 24 64: raw bytes in hex */
         uint8_t mb[64]; int mn = 0; const char *p = c + 5;
         while (*p && mn < 64) { char *e2; long x = strtol(p, &e2, 16); if (e2 == p) break; mb[mn++] = (uint8_t)x; p = e2; while (*p == ' ' || *p == '_') p++; }
@@ -653,6 +1063,169 @@ static void run_cmd(const char *c) {
 #endif
     }
     else if (IS("shot")) screenshot(eq + 1);
+    /* helper window: helper=0/1, hview=0/1, hsearch=TEXT, hsize=WxH, hshot=FILE.bmp, hlog,
+     * hkey=NAME (an SDL key name, sent to the helper), htext=TEXT, hclick=XxY, hdbl=XxY, hwheel=N */
+    else if (IS("helper")) { if (v && !helper_exists()) helper_open(NULL); helper_show((int)v); }
+    else if (IS("hview")) helper_set_view((int)v);
+    else if (IS("brakems")) { int ms = v < 0 ? 0 : v > 5000 ? 5000 : (int)v; g_set.brake_ms = ms; g_eng.brake_ms = ms; }
+    else if (IS("spdlog")) g_spdlog = (int)v;
+    else if (IS("focus")) helper_focus_switch();
+    else if (IS("findkey")) helper_focus_search();
+    else if (IS("hsearch")) helper_search(eq ? eq + 1 : "");
+    /* controller lights: ledfake=NAME (a fake output that logs every message; "FLX4" in
+     * the name turns on the FLX4 extras), leds=0/1 (the setting), ledstats, ledquit (as at quit) */
+    else if (IS("ledfake")) midiout_fake(eq ? eq + 1 : "fake", g_test_now);
+    /* stream feeds: feedfake=1 (fake ports that log "feedout:"), feedmiss=PORT (that fake port is
+     * missing; feedmiss=none), feeds=0/1 (the setting), feedstats; toast (logs the toast text) */
+    else if (IS("feedfake")) feeds_fake((int)v, g_test_now);
+    else if (IS("feedmiss")) feeds_fake_missing(eq ? eq + 1 : "");
+    else if (IS("feeds")) { g_set.feeds = v != 0; feeds_enable(g_set.feeds, g_test_now); }
+    else if (IS("feedstats")) feeds_stats();
+    else if (IS("toast")) od2_log("test: toast \"%s\"", g_ui.toast);
+    else if (IS("leds")) { g_set.midi_leds = v != 0; midiout_enable(g_set.midi_leds); }
+    else if (IS("ledstats")) midiout_stats();
+    else if (IS("ledquit")) midiout_disconnect(1);
+    else if (IS("ledfail")) midiout_fail_test((int)v);   /* the next N fake sends fail */
+    else if (IS("portcheck")) {                       /* the MIDI port filter and input pick, unset / named OD2_MIDI_DEV */
+        /* slots 1-3: the user's own loopMIDI ports (any name; portcheck=N1;N2;N3 renames them, to try midi_ignore) */
+        static char own[3][64] = { "Lights Bridge", "Drum Pads", "Cockpit" };
+        if (eq && eq[1]) {
+            const char *p = eq + 1;
+            for (int k = 0; k < 3 && *p; k++) { size_t n = strcspn(p, ";"); snprintf(own[k], sizeof own[k], "%.*s", (int)n, p); p += n; if (*p) p++; }
+        }
+        /* the four configured feed ports (feed_port_* settings), and one more that only contains the BPM
+         * port's name in another case; "MixxxIn": Mixxx's own ports always count as virtual */
+        char lc[PLAT_FEED_NAME_MAX + 8];
+        snprintf(lc, sizeof lc, "%s 2", plat_midi_feed_name(0));
+        for (char *c = lc; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32; else if (*c >= 'a' && *c <= 'z') *c -= 32;
+        const char *NM[] = { plat_midi_feed_name(0), own[0], own[1], own[2], "loopMIDI Port", plat_midi_feed_name(2), plat_midi_feed_name(1),
+                             plat_midi_feed_name(3), "DDJ-FLX4", "GS Wavetable", "", "Virtual MIDI", "VirMIDI 1-0", "MixxxIn", lc };
+        const char *FL[] = { NULL, plat_midi_feed_name(2), "DDJ-FLX4", own[0], plat_midi_feed_name(0) };
+        int nn = (int)(sizeof NM / sizeof NM[0]);
+        for (int f = 0; f < 5; f++)
+            for (int i = 0; i < nn; i++)
+                od2_log("portcheck: OD2_MIDI_DEV %-10s  %-15s  input %s  output %s", FL[f] ? FL[f] : "(unset)", NM[i][0] ? NM[i] : "(empty)",
+                        plat_midi_port_ok(NM[i], 0, FL[f]) ? "ok  " : "skip", plat_midi_port_ok(NM[i], 1, FL[f]) ? "OPEN" : "skip");
+        /* the input pick: FLX4 free, FLX4 busy (Mixxx holds it), FLX4 not plugged in */
+        struct { const char *what, *filter; int busy_idx, n; } SC[] = {
+            { "unset, FLX4 free", NULL, -1, nn }, { "unset, FLX4 busy", NULL, 8, nn }, { "unset, no FLX4", NULL, -1, 8 },
+            { "HUD feed, FLX4 free", plat_midi_feed_name(2), -1, nn }, { "BPM feed, FLX4 free", plat_midi_feed_name(0), -1, nn }, { "DDJ-FLX4, FLX4 busy", "DDJ-FLX4", 8, nn },
+        };
+        for (size_t k = 0; k < sizeof SC / sizeof SC[0]; k++) {
+            int busy, got = plat_midi_pick_input(NM, SC[k].n, SC[k].filter, pc_try, &SC[k].busy_idx, &busy);
+            od2_log("portcheck: pick (%s): input %s%s%s, output %s", SC[k].what, got >= 0 ? NM[got] : "none",
+                    busy >= 0 ? ", busy: " : "", busy >= 0 ? NM[busy] : "",
+                    got >= 0 && plat_midi_port_ok(NM[got], 1, SC[k].filter) ? "opened" : "not opened");
+        }
+        /* the feed output pick per slot: over all the names, then without the slot's own exact name
+         * (the substring pass: never a controller, never another slot's exact name) */
+        for (int s = 0; s < PLAT_FEEDS; s++) {
+            const char *rest[sizeof NM / sizeof NM[0]]; int nr = 0;
+            for (int i = 0; i < nn; i++) if (strcmp(NM[i], plat_midi_feed_name(s))) rest[nr++] = NM[i];
+            int a = plat_midi_feed_pick(s, NM, nn, NULL, NULL), b = plat_midi_feed_pick(s, rest, nr, NULL, NULL);
+            od2_log("portcheck: feed %d \"%s\": opens %s; without its exact name: %s", s, plat_midi_feed_name(s),
+                    a >= 0 ? NM[a] : "none", b >= 0 ? rest[b] : "none");
+        }
+    }
+    /* crates: crate=NAME (create), crename=OLD|NEW, cdel=NAME, cadd=NAME|PATH|PATH.., csel=NAME / csel=folders,
+     * csort=artist|title|bpm|key|length|none (a trailing - sorts descending), cdrop=XxY|PATH|PATH.. (Explorer drop
+     * on the helper at XxY), clog, ccat=NAME (the .m3u8 as it is on disk), cfname=NAME (its safe file name),
+     * setsave (settings.conf now) */
+    else if (IS("crate")) { char m[160]; int i = crate_create(eq ? eq + 1 : "", m, sizeof m); od2_log("crates: create \"%s\" -> %d %s", eq ? eq + 1 : "", i, m); }
+    else if (IS("crename") || IS("cdel") || IS("cadd") || IS("csel") || IS("ccat") || IS("cfname")) {
+        char a[4096]; str_copy(a, sizeof a, eq ? eq + 1 : "");
+        char *parts[64]; int np = 0;
+        for (char *p = a; np < 64; ) { parts[np++] = p; char *bar = strchr(p, '|'); if (!bar) break; *bar = 0; p = bar + 1; }
+        int ci2 = crate_find(parts[0]);
+        if (IS("csel")) {                             /* logs how long the UI thread spent */
+            double t0 = now_seconds();
+            if (!strcmp(parts[0], "folders")) source_folders(); else if (ci2 >= 0) source_crate(ci2); else od2_log("test: no crate %s", parts[0]);
+            od2_log("csel: %s opened in %.1f ms on the UI thread", parts[0], (now_seconds() - t0) * 1000);
+        }
+        else if (IS("cfname")) { char fn[1100]; crate_file_name(parts[0], fn, sizeof fn); od2_log("crates: file name for \"%s\": %s", parts[0], fn); }
+        else if (ci2 < 0) od2_log("test: no crate %s", parts[0]);
+        else if (IS("crename") && np > 1) {
+            char m[160]; int open = g_lib.src == LIBSRC_LIST && !strcmp(g_lib.src_name, crate_name(ci2));
+            int ni = crate_rename(ci2, parts[1], m, sizeof m);
+            od2_log("crates: rename -> %d %s", ni, m);
+            if (ni >= 0 && open) { str_copy(g_lib.src_name, sizeof g_lib.src_name, crate_name(ni)); char s[CRATE_NAME_MAX + 16]; snprintf(s, sizeof s, "crate:%s", crate_name(ni)); set_source_setting(s); }
+        }
+        else if (IS("cdel")) { int open = g_lib.src == LIBSRC_LIST && !strcmp(g_lib.src_name, crate_name(ci2)); crate_delete(ci2); if (open) source_folders(); }
+        else if (IS("cadd")) {
+            CrateItem it[64]; int k = 0; static char ta[64][256], tt[64][256], tk[16];
+            for (int j = 1; j < np; j++) {                /* artist / title from the tags, as an Explorer drop does */
+                read_tags(parts[j], tt[k], sizeof tt[k], ta[k], sizeof ta[k], tk, sizeof tk);
+                it[k].path = parts[j]; it[k].artist = ta[k]; it[k].title = tt[k]; it[k].secs = -1; k++;
+            }
+            int dups, added = crate_add(ci2, it, k, &dups);
+            if (added && g_lib.src == LIBSRC_LIST && !strcmp(g_lib.src_name, crate_name(ci2))) library_list_add(it, k);
+            od2_log("crates: add to %s: %d added, %d already in", crate_name(ci2), added, dups);
+        }
+        else if (IS("ccat")) {                        /* the raw file, then what the app's reader makes of it */
+            const char *path = crate_file(ci2); FILE *f = fopen(path, "rb");
+            if (f) {
+                char ln[2048]; od2_log("ccat: %s", path);
+                while (fgets(ln, sizeof ln, f)) { ln[strcspn(ln, "\r\n")] = 0; od2_log("ccat: | %s", ln); }
+                fclose(f);
+                CrateItem *it = NULL; int n = 0; char nm[256];
+                if (m3u8_read(path, nm, sizeof nm, &it, &n) == 0) {
+                    od2_log("ccat: read back: name \"%s\", %d tracks", nm, n);
+                    for (int j = 0; j < n; j++) od2_log("ccat:   %d. %s | %s | %d s | %s", j + 1, it[j].artist, it[j].title, it[j].secs, it[j].path);
+                    crate_items_free(it, n);
+                }
+            } else od2_log("ccat: cannot open %s", path);
+        }
+    }
+    else if (IS("clog")) {
+        od2_log("clog: source %s%s, %d entries (%d tracks, %d missing), sel %d, setting \"%s\"", g_lib.src == LIBSRC_LIST ? "crate " : "folder ",
+                g_lib.src == LIBSRC_LIST ? g_lib.src_name : g_lib.root, g_lib.n, g_lib.ntracks, g_lib.nmissing, g_ui.sel, g_set.helper_source);
+        for (int i = 0; i < crates_count(); i++) od2_log("clog:   %s%s (%d)", source_index() == i + 1 ? "> " : "  ", crate_name(i), crate_ntracks(i));
+    }
+    else if (IS("csort")) helper_sort_by_name(eq ? eq + 1 : "none");
+    else if (IS("cdrop")) {
+        char a[4096]; str_copy(a, sizeof a, eq ? eq + 1 : "");
+        const char *parts[64]; int np = 0; int x = 0, y = 0;
+        for (char *p = a; np < 64; ) { parts[np++] = p; char *bar = strchr(p, '|'); if (!bar) break; *bar = 0; p = bar + 1; }
+        if (np >= 2 && sscanf(parts[0], "%dx%d", &x, &y) == 2) helper_test_drop(x, y, parts + 1, np - 1);
+    }
+    else if (IS("setsave")) settings_save();
+    else if (IS("hmods")) {                           /* hmods=ctrl / shift / ctrl+shift / none: for the next clicks and keys */
+        const char *m = eq ? eq + 1 : "";
+        SDL_SetModState((strstr(m, "ctrl") ? KMOD_LCTRL : 0) | (strstr(m, "shift") ? KMOD_LSHIFT : 0));
+    }
+    else if (IS("hdown") || IS("hup") || IS("hmove") || IS("hrclick")) {   /* mouse: press / release / move / right-click */
+        int x, y; Uint32 id = helper_window_id(); SDL_Event ev; memset(&ev, 0, sizeof ev);
+        if (!eq || sscanf(eq + 1, "%dx%d", &x, &y) != 2) { od2_log("test: %s needs XxY", c); return; }
+        if (c[1] == 'm') { ev.type = SDL_MOUSEMOTION; ev.motion.windowID = id; ev.motion.x = x; ev.motion.y = y; helper_event(&ev); }
+        else {
+            ev.button.windowID = id; ev.button.x = x; ev.button.y = y; ev.button.clicks = 1;
+            ev.button.button = c[1] == 'r' ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
+            if (c[1] != 'u') { ev.type = SDL_MOUSEBUTTONDOWN; ev.button.state = SDL_PRESSED; helper_event(&ev); }
+            if (c[1] != 'd') { ev.type = SDL_MOUSEBUTTONUP; ev.button.state = SDL_RELEASED; helper_event(&ev); }
+        }
+    }
+    else if (IS("hsize")) { int w, h; if (eq && sscanf(eq + 1, "%dx%d", &w, &h) == 2) helper_resize(w, h); }
+    else if (IS("hshot")) { if (eq) helper_shot(eq + 1); }
+    else if (IS("hlog")) helper_log();
+    else if (IS("hkey") || IS("htext") || IS("hclick") || IS("hdbl") || IS("hwheel")) {
+        SDL_Event ev; memset(&ev, 0, sizeof ev); int x = 0, y = 0;
+        Uint32 id = helper_window_id();
+        if (!eq) { od2_log("test: %s needs a value", c); return; }
+        if (c[1] == 'k') {
+            ev.type = SDL_KEYDOWN; ev.key.windowID = id; ev.key.state = SDL_PRESSED;
+            ev.key.keysym.sym = SDL_GetKeyFromName(eq + 1); ev.key.keysym.scancode = SDL_GetScancodeFromKey(ev.key.keysym.sym);
+        } else if (c[1] == 't') {
+            ev.type = SDL_TEXTINPUT; ev.text.windowID = id; snprintf(ev.text.text, sizeof ev.text.text, "%s", eq + 1);
+        } else if (c[1] == 'w') {
+            ev.type = SDL_MOUSEWHEEL; ev.wheel.windowID = id; ev.wheel.y = (Sint32)v;
+        } else {
+            if (sscanf(eq + 1, "%dx%d", &x, &y) != 2) return;
+            ev.type = SDL_MOUSEBUTTONDOWN; ev.button.windowID = id; ev.button.button = SDL_BUTTON_LEFT;
+            ev.button.state = SDL_PRESSED; ev.button.clicks = c[1] == 'd' ? 2 : 1; ev.button.x = x; ev.button.y = y;
+        }
+        if (!helper_event(&ev)) od2_log("test: %s not taken by the helper", c);
+        if (ev.type == SDL_MOUSEBUTTONDOWN) { ev.type = SDL_MOUSEBUTTONUP; ev.button.state = SDL_RELEASED; helper_event(&ev); }   /* a whole click */
+    }
     else if (IS("editor")) { int ti = -1; for (int i = 0, c = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK && c++ == (int)v) { ti = i; break; }
         if (ti >= 0) { editor_open(g_lib.e[ti].path, g_cache); for (int i = 0; i < 400 && atomic_load(&g_ed.t->decode_state) == 0; i++) SDL_Delay(20); editor_poll(); } }
     else if (IS("edclose")) editor_close();
@@ -662,6 +1235,21 @@ static void run_cmd(const char *c) {
     else if (IS("edlog")) { if (g_ed.t) od2_log("edlog: bpm %.4f first_beat %.4f pos %.4f", g_ed.t->bpm, g_ed.t->first_beat, editor_pos()); }
     else if (IS("edseek")) editor_seek(v);
     else if (IS("edzoom")) g_ed.zoom = (float)v;
+    else if (IS("winclamp")) win_clamp_test();
+    else if (!strncmp(c, "wingeom=", 8)) {            /* wingeom=X;Y;W;H (';': ',' splits a script): as if the deck window had been there */
+        int x, y, w, h;
+        if (sscanf(c + 8, "%d;%d;%d;%d", &x, &y, &w, &h) == 4) { g_set.win_x = x; g_set.win_y = y; g_set.win_w = w; g_set.win_h = h; }
+    }
+    else if (IS("winlog")) {                          /* the saved rect and what a start would do with it on this machine's displays */
+        if (!SDL_WasInit(SDL_INIT_VIDEO)) SDL_InitSubSystem(SDL_INIT_VIDEO);
+        { SDL_Rect u; if (SDL_GetDisplayUsableBounds(0, &u) == 0) od2_log("winlog: %d display(s), first %d,%d %dx%d", SDL_GetNumVideoDisplays(), u.x, u.y, u.w, u.h); }
+        int x = 0, y = 0, w = 0, h = 0, r = win_restore_now(&x, &y, &w, &h);
+        od2_log("winlog: saved %d,%d %dx%d -> %s %d,%d %dx%d", g_set.win_x, g_set.win_y, g_set.win_w, g_set.win_h,
+                r == 1 ? "kept" : r == 2 ? "centred" : "none", x, y, w, h);
+    }
+    else if (IS("esc")) esc_press();                  /* Esc in the deck window (the key handler's call) */
+    else if (IS("sub")) g_ui.sub = (int)v;            /* settings page: 1 mapping, 2 audio routing, 3 credits */
+    else if (IS("uistate")) od2_log("uistate: settings %d sub %d browser %d editor %d map_wait %d learn %d", g_ui.settings, g_ui.sub, g_ui.browser, g_ed.open, g_ui.map_wait, mapping_midi_learning());
     else if (!strncmp(c, "press=", 6) || !strncmp(c, "release=", 8)) {
         const char *nm = strchr(c, '=') + 1;
         for (int i = 0; i < B_COUNT; i++) if (!strcmp(BNAME[i], nm)) { if (c[0] == 'p') press(i); else release(i); }
@@ -674,11 +1262,16 @@ static int run_test(void) {
     { int w = 720, h = 720; env_res(&w, &h); screen_pick(w, h); }
     setup_paths(NULL);
     engine_open(envi("OD2_RATE", 44100), 512, 1);
+    sampler_init(g_data, g_eng.rate);
+    nowplaying_init(g_data);
     load_settings();
     if (getenv("OD2_SKIN")) { g_set.skin = envi("OD2_SKIN", 0); ui_apply_skin(g_set.skin); }
     mapping_load(g_data);
+    keys_import_load(g_data);                         /* before the library worker looks keys up */
     library_open(g_music, g_cache, g_eng.rate);
-    if (envi("OD2_WAIT_LIBRARY", 0)) while (!atomic_load(&g_lib.done)) SDL_Delay(50);
+    crates_init(g_data);
+    restore_source();
+    if (envi("OD2_WAIT_LIBRARY", 0)) while (!library_wait(1000)) {}
     const char *la = getenv("OD2_LOAD_A"), *lb = getenv("OD2_LOAD_B");
     if (la) { deck_load(&g_eng.deck[0], track_load(la, g_eng.rate, g_cache)); g_pending_cue[0] = 1; }
     if (lb) { deck_load(&g_eng.deck[1], track_load(lb, g_eng.rate, g_cache)); g_pending_cue[1] = 1; }
@@ -689,12 +1282,24 @@ static int run_test(void) {
         SDL_Delay(20);
     }
     apply_pending_cues();
+    for (int i = 0; i < 1500 && !sampler_ready(); i++) SDL_Delay(20);
 
-    char script[4096]; snprintf(script, sizeof script, "%s", envs("OD2_SCRIPT", ""));
-    struct { double t; char c[256]; } cmds[128]; int nc = 0;
-    for (char *tok = strtok(script, ","); tok && nc < 128; tok = strtok(NULL, ",")) {
+    /* OD2_SCRIPT="t:cmd,t:cmd" or OD2_SCRIPT=@FILE (commas or new lines; lines starting with # are notes) */
+    static char script[65536]; const char *sc = envs("OD2_SCRIPT", "");
+    if (sc[0] == '@') {
+        FILE *sf = fopen(sc + 1, "rb"); size_t got = 0;
+        if (sf) { got = fread(script, 1, sizeof script - 1, sf); fclose(sf); } else od2_log("test: no script file %s", sc + 1);
+        script[got] = 0;
+        for (char *p = script, *ln = script; ; p++) {   /* drop note lines, then new lines become commas */
+            if (*p == '\n' || !*p) { if (*ln == '#') memset(ln, ' ', (size_t)(p - ln)); if (!*p) break; ln = p + 1; }
+        }
+        for (char *p = script; *p; p++) if (*p == '\n' || *p == '\r') *p = ',';
+    } else str_copy(script, sizeof script, sc);
+    static struct { double t; char c[1024]; } cmds[1024]; int nc = 0;
+    for (char *tok = strtok(script, ","); tok && nc < 1024; tok = strtok(NULL, ",")) {
+        while (*tok == ' ') tok++;
         char *col = strchr(tok, ':'); if (!col) continue;
-        *col = 0; cmds[nc].t = atof(tok); snprintf(cmds[nc].c, sizeof cmds[nc].c, "%s", col + 1); nc++;
+        *col = 0; cmds[nc].t = atof(tok); str_copy(cmds[nc].c, sizeof cmds[nc].c, col + 1); nc++;
     }
     double dur = envf("OD2_SECONDS", 10);
     FILE *wav = getenv("OD2_WAV") ? fopen(getenv("OD2_WAV"), "wb") : NULL;
@@ -706,10 +1311,24 @@ static int run_test(void) {
     double t = 0, next_log = 0; int ci = 0; long frames_out = 0; int silent_blocks = 0, playing_blocks = 0;
     while (t < dur) {
         while (ci < nc && cmds[ci].t <= t) run_cmd(cmds[ci++].c);
+        if (g_quit) { od2_log("test: quit requested at t %.2f", t); break; }   /* as the app's loop would */
+        library_poll(); source_poll(t);
+        helper_poll(t);
         editor_poll();
         mapping_midi_poll();
+        g_test_now = t;
+        midiout_frame(t);
+        feeds_frame(t);                               /* stream feeds (feedfake in tests) */
         static int was_playing[2];
         engine_render(buf, 512);
+        for (int k = 0; k < 2 && g_spdlog; k++) {   /* spdlog: every block of a brake, and the one after */
+            static int was_brake[2];
+            const Deck *d = &g_eng.deck[k];
+            if (d->brake || was_brake[k])
+                od2_log("spd: t %.4f %c speed %.4f playing %d brake %d pos %.4f s", t + 512.0 / g_eng.rate, 'A' + k,
+                        d->cur_speed, d->playing, d->brake, d->track ? d->pos / d->track->rate : 0.0);
+            was_brake[k] = d->brake;
+        }
         for (int k = 0; k < 2; k++) {              /* phase at the moment a deck starts */
             Deck *d = &g_eng.deck[k], *o = &g_eng.deck[!k];
             if (d->playing && !was_playing[k] && o->playing && deck_bpm(d) > 0 && deck_bpm(o) > 0) {
@@ -720,7 +1339,10 @@ static int run_test(void) {
         }
         float pk = 0;
         for (int i = 0; i < 1024; i++) { float v = buf[i]; if (fabsf(v) > pk) pk = fabsf(v); s16[i] = (int16_t)lrintf(v * 32767); }
-        if (g_eng.deck[0].playing || g_eng.deck[1].playing) { playing_blocks++; if (pk < 1e-4f) silent_blocks++; }
+        if (g_eng.deck[0].playing || g_eng.deck[1].playing) {
+            playing_blocks++;
+            if (pk < 1e-4f) { silent_blocks++; if (g_spdlog) od2_log("test: silent block at t %.4f (A brake %d touch %d, B brake %d)", t, g_eng.deck[0].brake, g_eng.deck[0].mj_touch, g_eng.deck[1].brake); }
+        }
         if (wav) fwrite(s16, 2, 1024, wav);
         if (arr) {                                    /* the device-arranged output, OD2_WAV_ARR channels */
             static float ab[512 * 8]; static int16_t a16[512 * 8];
@@ -731,6 +1353,9 @@ static int run_test(void) {
         frames_out += 512;
         t += 512.0 / g_eng.rate;
         if (g_fake_on) continuous((float)(512.0 / g_eng.rate));   /* stick tests: run the stick handling */
+        apply_pending_cues();                         /* as the app's frame loop does */
+        nowplaying_poll(t);
+        save_moved_cues();
         if (t >= next_log) {
             next_log += 1;
             Deck *A = &g_eng.deck[0], *B = &g_eng.deck[1];
@@ -742,8 +1367,13 @@ static int run_test(void) {
         }
         for (int k = 0; k < 2; k++) { g_ui.vu[k] = fmaxf(g_eng.deck[k].vu, g_ui.vu[k] * 0.9f); g_eng.deck[k].vu = 0; }
     }
-    while (ci < nc) run_cmd(cmds[ci++].c);
+    while (ci < nc && !g_quit) run_cmd(cmds[ci++].c);
+    od2_log("test: ran to t %.2f of %.2f s%s", t, dur, g_quit ? " (quit)" : "");
+    g_test_now = t;
+    feeds_enable(0, t);                               /* as the app does at quit: "nothing on air" */
+    midiout_disconnect(1);                            /* as the app does at quit: lights off */
     od2_log("test: %d playing blocks, %d silent (dropouts)", playing_blocks, silent_blocks);
+    od2_log("test: sampler %d voices started", sampler_voices_started());
     if (wav) {
         uint32_t data = frames_out * 4, riff = 36 + data, sr = g_eng.rate, br = sr * 4, fmtlen = 16;
         uint16_t pcm = 1, ch = 2, ba = 4, bits = 16;
@@ -762,8 +1392,11 @@ static int run_test(void) {
         fwrite(&br, 4, 1, arr); fwrite(&ba, 2, 1, arr); fwrite(&bits, 2, 1, arr); fwrite("data", 1, 4, arr); fwrite(&data, 4, 1, arr);
         fclose(arr);
     }
+    helper_close();
+    nowplaying_close();
     library_close();
     engine_close();
+    sampler_close();
     return 0;
 }
 
@@ -789,7 +1422,7 @@ int main(int argc, char **argv) {
         if (!getenv("OD2_LOG_STDERR")) freopen(p, "w", stderr);
         setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    od2_log("decks4all %s (%s)", OD2_VERSION, g_desktop ? "desktop" : "handheld");
+    od2_log(APP_NAME " %s, a modified decks4all (%s)", OD2_VERSION, g_desktop ? "desktop" : "handheld");
     g_start = now_seconds();
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
@@ -803,10 +1436,15 @@ int main(int argc, char **argv) {
     pad_config();
     int audio_ok = engine_open(envi("OD2_RATE", 44100), envi("OD2_BLOCK", 512), 0) == 0;
     if (!audio_ok) g_eng.rate = 44100;
+    sampler_init(g_data, g_eng.rate);
+    nowplaying_init(g_data);
     load_settings();
     mapping_load(g_data);
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();
+    keys_import_load(g_data);                         /* before the library worker looks keys up */
     library_open(g_music, g_cache, g_eng.rate);
+    crates_init(g_data);
+    restore_source();
 
     int pw = 720, ph = 720;                         /* physical screen (handheld) / window (desktop) */
     SDL_DisplayMode dm;
@@ -823,7 +1461,13 @@ int main(int argc, char **argv) {
     if (SCREEN_W != pw || SCREEN_H != ph || g_desktop) SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     Uint32 wf = SDL_WINDOW_SHOWN | (full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0)
               | (g_desktop ? SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI : 0);
-    SDL_Window *win = SDL_CreateWindow("decks4all", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, pw, ph, wf);
+    int wx = SDL_WINDOWPOS_CENTERED, wy = SDL_WINDOWPOS_CENTERED, ww = pw, wh = ph;
+    if (g_desktop && !full && !arg_size && !env_res(&(int){0}, &(int){0})) {   /* the place and size it had last time */
+        int rx, ry, rw, rh, got = win_restore_now(&rx, &ry, &rw, &rh);
+        if (got) { wx = rx; wy = ry; ww = rw; wh = rh; }
+        od2_log("window: %s", got == 1 ? "restored" : got == 2 ? "saved place is off-screen -- centred" : "first run, centred");
+    }
+    SDL_Window *win = SDL_CreateWindow(APP_NAME, wx, wy, ww, wh, wf);
     if (!win) { od2_log("window: %s", SDL_GetError()); return 1; }
     SDL_Renderer *r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
@@ -835,6 +1479,7 @@ int main(int argc, char **argv) {
     SDL_ShowCursor(g_desktop ? SDL_ENABLE : SDL_DISABLE);
     if (g_desktop) SDL_SetWindowMinimumSize(win, 360, 300);
     if (ui_init(r) != 0) { od2_log("ui init failed"); return 1; }
+    if (g_desktop) helper_open(win);                /* the song list / sampler window beside this one */
 
     if (g_desktop) {
         for (int i = 0; i < SDL_NumJoysticks() && !g_gc; i++)
@@ -862,8 +1507,21 @@ int main(int argc, char **argv) {
     while (!g_quit) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (helper_event(&e)) {                    /* keys, mouse and window events of the helper window */
+                if (e.type == SDL_KEYDOWN || e.type == SDL_TEXTINPUT || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEWHEEL)
+                    g_last_input = now_seconds();      /* out of deep idle, so the helper redraws at once */
+                continue;
+            }
             switch (e.type) {
             case SDL_QUIT: g_quit = 1; break;
+            case SDL_WINDOWEVENT:                      /* two windows: SDL_QUIT only comes when the last one closes */
+                if (e.window.windowID != SDL_GetWindowID(win)) break;
+                if (e.window.event == SDL_WINDOWEVENT_CLOSE) g_quit = 1;
+                if (g_desktop && (e.window.event == SDL_WINDOWEVENT_MOVED || e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) win_store(win);
+                if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) g_deck_focus_at = now_seconds();
+                if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)  /* keys let go elsewhere never send KEYUP here */
+                    for (int b = 0; b < B_COUNT; b++) if (g_kb_held[b]) { g_kb_held[b] = 0; if (g_held[b]) release(b); }
+                break;
             case SDL_JOYBUTTONDOWN:
             case SDL_JOYBUTTONUP: {
                 if (g_gc) break;                       /* the same pad, read as a game controller */
@@ -961,13 +1619,28 @@ int main(int argc, char **argv) {
                 case SDLK_LEFT: b = B_LEFT; break; case SDLK_RIGHT: b = B_RIGHT; break;
                 case SDLK_RETURN: b = B_START; break; case SDLK_LSHIFT: b = B_SELECT; break;
                 case SDLK_z: b = B_L3; break; case SDLK_m: b = B_R3; break;
-                case SDLK_ESCAPE: g_quit = 1; break;
+                case SDLK_ESCAPE:                      /* backs out only, never quits (esc_press); a fresh press, not just after focus came here */
+                    if (e.type == SDL_KEYDOWN && now_seconds() - g_deck_focus_at >= 1.0) esc_press();
+                    else if (e.type == SDL_KEYDOWN) od2_log("main: Esc ignored (deck window focused %.2f s ago)", now_seconds() - g_deck_focus_at);
+                    break;
+                case SDLK_F2:                          /* desktop: the helper window on / off */
+                    if (e.type == SDL_KEYDOWN) helper_toggle();
+                    break;
+                case SDLK_F3:                          /* keyboard focus to the helper window (shows it) */
+                    if (e.type == SDL_KEYDOWN) helper_focus_switch();
+                    break;
+                case SDLK_f:                           /* Ctrl+F: search in the helper window */
+                    if (e.type == SDL_KEYDOWN && (e.key.keysym.mod & KMOD_CTRL)) helper_focus_search();
+                    break;
                 case SDLK_F11:                         /* desktop: fullscreen on / off */
                     if (g_desktop && e.type == SDL_KEYDOWN)
                         SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
                     break;
                 }
-                if (b >= 0) { if (e.type == SDL_KEYDOWN) press(b); else release(b); }
+                if (b >= 0) {
+                    if (e.type == SDL_KEYDOWN) { g_kb_held[b] = 1; press(b); }
+                    else if (g_kb_held[b]) { g_kb_held[b] = 0; release(b); }   /* a KEYUP whose press went elsewhere is ignored */
+                }
                 break;
             }
             }
@@ -976,7 +1649,14 @@ int main(int argc, char **argv) {
         float dt = (float)(now - last); last = now;
         if (dt > 0.1f) dt = 0.1f;
         continuous(dt);
+        nowplaying_poll(now);
+        save_moved_cues();
         if (mapping_midi_poll() > 0) g_last_input = now_seconds();
+        midiout_frame(now);                            /* controller lights (changes only), keep-alive */
+        feeds_frame(now);                              /* stream feeds (loopMIDI), when switched on */
+        library_poll();                                /* tags / cache / missing files the worker has read */
+        source_poll(now);                              /* the crate knob came to rest */
+        helper_poll(now);                              /* re-sort the song list when BPMs arrive */
         apply_pending_cues();
         editor_poll();
         const char *m = deck_message(); if (m) ui_toast("%s", m);
@@ -985,6 +1665,7 @@ int main(int argc, char **argv) {
         double drawn = now_seconds();
         work_acc += drawn - now; work_n++;
         SDL_RenderPresent(r);
+        helper_frame(now);                             /* no vsync there: never holds this window back */
         frames++;
         if (now - fps_t >= 1) { g_ui.fps = frames / (float)(now - fps_t); frames = 0; fps_t = now; }
         if (now >= next_mem) {
@@ -1007,6 +1688,7 @@ int main(int argc, char **argv) {
             }
             if (!busy && g_ed.t && atomic_load(&g_ed.t->decode_state) == 0) busy = 1;
             if (!busy && g_ui.browser && !atomic_load(&g_lib.done)) busy = 1;
+            if (!busy && feeds_on() && sampler_playing_mask()) busy = 1;   /* sampler feed: see each sample start and stop */
             /* Deep idle after 3 more quiet seconds: ~4 redraws a second. Any SDL
              * event (button, stick, key, USB) still wakes at once. MIDI is polled,
              * not an event, so with a controller connected we stay at ~15 fps. */
@@ -1037,10 +1719,17 @@ int main(int argc, char **argv) {
         }
     }
     od2_log("quit");
+    feeds_enable(0, now_seconds());                    /* stream feeds: "nothing on air", ports closed */
+    midiout_disconnect(1);                             /* controller lights off (engine and sampler still open) */
     if (g_ui.sub == 1) mapping_save();
+    if (g_desktop) win_store(win);
+    helper_close();
+    if (helper_settings_changed() | g_win_changed) settings_save();   /* the helper's place, size, on / off, pin; the deck window's */
+    nowplaying_close();
     editor_close();
     library_close();
     engine_close();
+    sampler_close();
     if (g_joy) SDL_JoystickClose(g_joy);
     if (g_gc) SDL_GameControllerClose(g_gc);
     plat_midi_close();

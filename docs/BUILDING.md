@@ -1,4 +1,4 @@
-# Building decks4all
+# Building Red Wave (decks4all)
 
 Everything builds from one `Makefile`. The handheld, Linux and Windows
 packages are made on Linux (Debian/Ubuntu commands shown); the macOS app is
@@ -38,17 +38,24 @@ package (2.0.18 or newer).
 
     sudo apt install gcc-mingw-w64-x86-64 zip
     make fetch-sdl-windows            # once: SDL2 MinGW development files into cross/windows/
-    make windows                      # -> dist/decks4all-1.0-Windows.zip
+    make windows                      # -> build/win/redwave.exe, dist/redwave-1.0.1-Windows.zip
 
-The result is one self-contained `.exe` (SDL2 linked statically; only
-Windows' own DLLs are used). `platform/windows/decks4all.rc` adds the icon,
+The result is one self-contained `redwave.exe` (SDL2 linked statically; only
+Windows' own DLLs are used). It keeps its settings in `%APPDATA%\decks4all`:
+the decks4all name of the data folder is kept for compatibility. The Linux,
+macOS and PortMaster builds keep the decks4all file and package names. `platform/windows/decks4all.rc` adds the icon,
 version info and a manifest that makes file paths UTF-8 (music files with
 accents work on Windows 10 1903+) and the window DPI-aware.
 
-Building on Windows itself works too with MSYS2 (MinGW-w64 UCRT64):
-`pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-SDL2 make`, then
-use the `windows` target with `WIN_SDL=/ucrt64 CC_WIN=gcc WINDRES=windres
-STRIP_WIN=strip`.
+Building on Windows itself works too, in an MSYS2 **UCRT64** shell:
+
+    pacman -S mingw-w64-ucrt-x86_64-gcc make zip
+    make fetch-sdl-windows            # once: the official SDL2 2.32.10 MinGW files into cross/windows/
+    make windows CC_WIN=gcc WINDRES=windres STRIP_WIN=strip
+
+Use the downloaded SDL2 (the default `WIN_SDL`), not MSYS2's own SDL2
+package: that one is now built on SDL3 and does not link statically with
+this Makefile's library list.
 
 ## macOS (on a Mac, Apple Silicon or Intel)
 

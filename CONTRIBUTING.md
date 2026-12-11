@@ -1,11 +1,13 @@
-# Contributing to decks4all
+# Contributing to Red Wave
+
+Red Wave is a modified version of decks4all by Kim Schultz. Please report
+Red Wave problems here, not to Kim.
 
 Thank you for wanting to help! Bug reports, ideas, fixes and ports to new
 devices are all welcome.
 
 ## Reporting a bug
-The quickest way is a message on Instagram to **@kimschultz.jpg**
-(Kim Schultz, [kimschultz.com.br](https://kimschultz.com.br)). Please say:
+Please open an issue on the Red Wave GitHub repo, and say:
 
 - which device or computer you're on,
 - what you were doing when it happened,
