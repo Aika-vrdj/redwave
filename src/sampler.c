@@ -1,4 +1,4 @@
-/* Red Wave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
+/* Redwave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
 /* The sampler: 4 banks x 16 one-shot slots.
  *
  * Files come from <data>/samples/bank1 .. bank4 (OD2_SAMPLES overrides the

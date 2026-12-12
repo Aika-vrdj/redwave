@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* decks4all -- a two-deck DJ player for 720x720 handhelds.
  *
  * Threads:
@@ -24,8 +24,13 @@
 #include <stdatomic.h>
 #include <stdio.h>
 
-#define OD2_VERSION "1.0"
-#define APP_NAME "Red Wave"            /* the name people see; data folder, exe and OD2_ names stay decks4all */
+#define OD2_VERSION "1.1.0"
+#define APP_NAME "Redwave"            /* the name people see; data folder, exe and OD2_ names stay decks4all */
+#ifdef RW_TEST_BUILD                     /* test builds (-DRW_TEST_BUILD): window titles say so */
+#define APP_TITLE APP_NAME " TEST"
+#else
+#define APP_TITLE APP_NAME
+#endif
 
 /* ---- layout ------------------------------------------------------------ */
 /* The layout is drawn in logical pixels. 720x720 is the reference: there
@@ -126,6 +131,7 @@ void     read_tags(const char *path, char *title, size_t tn, char *artist, size_
 void     tags_from_filename(const char *path, char *title, size_t tn, char *artist, size_t an);   /* no file access */
 
 Track   *track_load(const char *path, int rate, const char *cache_dir);   /* async */
+Track   *track_load_named(const char *path, int rate, const char *cache_dir, const char *artist, const char *title);   /* a list's names */
 void     track_retain(Track *t);
 void     track_release(Track *t);
 
@@ -165,6 +171,12 @@ typedef struct {
     double in_pos;                /* nominal input position, frames */
     double prev_start;            /* start of the previous grain (whole frames unless the key is shifted) */
     int    primed;
+    /* what is heard (Deck.pos): output sample k of the current step blends the grain read from
+     * prev_start (= this step's grain, at cur_pitch source frames per output frame) with the
+     * one before it (pp_start, pp_pitch); the search moves a grain up to WS_TOL from nominal */
+    double cur_pitch, pp_start, pp_pitch;
+    int    first;                 /* this step's output is a lone first grain (no overlap) */
+    double off_s;                 /* heard minus nominal, smoothed (~0.5 s): what Deck.pos carries */
 } Wsola;
 
 /* ---- stick FX (fx.c) ---------------------------------------------------- */
@@ -184,11 +196,46 @@ typedef struct FxSlot {
     float  c_hold[2], c_ph;                              /* crush */
     float  fl[2][FL_MAX]; int fw; double lfo;            /* flanger */
     uint32_t rng; float n_ic[2];                         /* noise */
+    int    eb_max, ro_max;        /* echo / roll buffer length, frames */
+    float  div_fix;               /* Beat FX: the beat division from the BEAT buttons (0: from the amount, stick FX) */
+    int    bx_mode, bx_type, bx_clr;                     /* Beat FX: state, the effect running, lazy echo clear (-1 done) */
+    float  bx_g, bx_mix, bx_tail, bx_quiet;              /* on / off fade, smoothed depth, tail time left, quiet time */
+    double bx_energy;                                    /* tests: sum of the squared effect signal (wet - dry) */
 } FxSlot;
 void  fx_init(FxSlot *s, int rate);
 void  fx_process(FxSlot *s, int type, float amount, float *buf, int n, double bpm, double phase0, int rate);
 float fx_filter_hz(int type, float amount);
 float fx_division(float amount);
+
+/* ---- Beat FX (fx.c): one effect unit for deck A, deck B or both ----------- */
+#define NBFX 7                    /* ECHO REVERB ROLL GATE CRUSH FLANGER NOISE */
+#define NBFX_BEATS 6              /* 1/4 1/2 3/4 1 2 4 */
+extern const int   BFX_TYPES[NBFX];
+extern const float BFX_BEATS[NBFX_BEATS];
+extern const char *BFX_BEAT_NAMES[NBFX_BEATS];
+void fx_init_beat(FxSlot *s, int rate);              /* bigger echo / roll buffers (4 beats at slow tempos) */
+/* audio thread: active = on and routed here; cut = RELEASE FX (no tail); tails = echo / reverb ring out after OFF;
+ * div in beats; depth 0..1 (smoothed here) */
+void fx_beat_process(FxSlot *s, int type, int active, int cut, int tails, float div, float depth,
+                     float lv0, float lv1, float *buf, int n, double bpm, double phase0, int rate);
+/* lv0 .. lv1: the deck's level over the block (fader x crossfader x loaded); only NOISE, which
+ * adds sound of its own, is scaled by it -- the others work on the already faded signal */
+int  fx_beat_busy(const FxSlot *s);                  /* sounding (on, tail or fading) */
+void fx_beat_idle(FxSlot *s);                        /* audio thread, while not busy: lazy buffer clear */
+/* main thread */
+int  bfx_index(int type);                            /* position in BFX_TYPES, -1 */
+void bfx_select(int dir);                            /* FX SELECT (+1) / SHIFT + FX SELECT (-1), wraps */
+void bfx_beat(int dir);                              /* BEAT RIGHT (+1, longer) / LEFT (-1), wraps */
+void bfx_set_type(int type);
+void bfx_set_beat(int i);
+void bfx_toggle(void);                               /* ON / OFF */
+void bfx_release(void);                              /* RELEASE FX: off now, no tail */
+void bfx_level(float x);                             /* LEVEL / DEPTH 0..1 */
+void bfx_channel(int k, int on);                     /* the controller's channel switch: deck k's flag (k 2: a 1&2 note) */
+void bfx_route(int mask);                            /* 1 A, 2 B, 3 both */
+void bfx_tick(double now);                           /* main loop: the channel switch's toast, once it settles */
+void bfx_midi_log(int st, int d1, int d2);           /* log.txt: raw Beat FX section messages (hardware check) */
+const char *bfx_route_name(int mask);                /* "A", "B", "A+B" */
 
 /* ---- decks & mixer (engine.c) ------------------------------------------ */
 typedef struct Deck {
@@ -226,6 +273,7 @@ typedef struct Deck {
 
     /* MIDI jog wheel: the UI adds wheel ticks, the audio thread takes them */
     _Atomic int mj_ticks;
+    _Atomic int mj_msgs;          /* jog diagnostics: wheel messages behind mj_ticks */
     int     mj_touch;             /* top platter touched (UI writes) */
     int     mj_follow;            /* audio: platter mode, the playhead follows mj_target */
     double  mj_target;            /* frames */
@@ -234,6 +282,15 @@ typedef struct Deck {
     float   mj_gain;              /* audio: platter gain of the last block */
     int     mj_was;               /* audio: last block was in platter mode */
     float   mj_last[2], mj_dc[2]; /* audio: last output sample, fading offset after a mode switch */
+    float   mj_last2[2];          /* audio: the sample before it (the carry continues the slope) */
+    int     mj_touch_was;         /* audio: mj_touch in the last block (release edge) */
+    int     mj_coast;             /* audio: released after a flick: coasting back to play speed (playing) or to a stop (paused) */
+    int     mj_coast_p;           /* audio: the coast is a paused deck's (toward 0, the deck stays paused) */
+    double  mj_coast_t, mj_coast_v0;   /* audio: seconds since the release, speed at the release */
+    double  mj_idle;              /* audio: seconds in platter mode with no touch and no ticks (safety cap) */
+    int     mj_hist[16], mj_hist_i;    /* audio: wheel ticks per 5 ms bucket, current bucket */
+    int     mj_hist_m[16];        /* audio: wheel messages per bucket (jog diagnostics) */
+    double  mj_hist_t;            /* audio: seconds into the current bucket */
 
     double  cue;                  /* frames */
     int     cue_preview;          /* playing only while CUE (or a hot cue pad) is held */
@@ -246,7 +303,11 @@ typedef struct Deck {
     float   loop_beats;           /* length chosen for the next loop */
 
     int     sync;
-    int     play_wait;            /* quantized PLAY armed: starts on the lead deck's beat */
+    int     play_align;           /* PLAY started this stopped deck: the audio thread lines its beat up with the
+                                   * playing deck once, at the sub-block where it starts (Settings > Play button quantization) */
+    _Atomic int pq_seq;           /* bumped by each such alignment (test builds log it): */
+    float   pq_ms, pq_pl, pq_pd;  /*   shift in ms, the lead's and this deck's beat phase (0..1) before it */
+    int     pq_sync;
     double  pll;                  /* phase-lock rate correction */
     float   phase_err;            /* beats, for the meter */
 
@@ -254,11 +315,16 @@ typedef struct Deck {
     Svf     svf;
     Wsola   ws;
     int     ws_active;
+    double  ws_heard, ws_pos_out; /* the last WSOLA block: what was heard, and the (smoothed) pos it reported */
+    int     ws_heard_set;         /* ... for the first block after it: continue from what was heard */
     float   vu;                   /* peak since the UI last read it */
     float   declick;              /* short fade after a jump */
     double  cur_speed;            /* source frames per output frame, 0 when still */
 
     FxSlot  fx[2];                /* 0 stick up, 1 stick down */
+    FxSlot  bfx;                  /* Beat FX, when routed to this deck (after the channel fader) */
+    int     bfx_cut_seen;         /* audio: last RELEASE FX handled */
+    float   bfx_live;             /* audio: 0..1 ramp, 1 while a track is loaded (NOISE follows it) */
 
     /* 3-band EQ (isolator): knobs 0..1, 0.5 = 0 dB, 0 = kill, 1 = +6 dB */
     float   eq[3];                /* HI, MID, LOW -- written by MIDI / UI */
@@ -297,7 +363,15 @@ typedef struct Engine {
     int     xcurve;               /* crossfader curve, see XCURVE_NAMES */
     float   xf_s;                 /* smoothed crossfader position (audio thread) */
     int     fx_type[2][2];        /* [deck][0 up, 1 down] */
-    int     play_quant;           /* PLAY quantized while SYNC is on */
+    /* Beat FX (the UI writes, the audio thread reads; see fx.c) */
+    int     bfx_type;             /* FX_ECHO .. FX_NOISE */
+    int     bfx_beat;             /* index into BFX_BEATS */
+    int     bfx_on;
+    int     bfx_route;            /* 1 deck A, 2 deck B, 3 both */
+    int     bfx_tails;            /* echo / reverb ring out after OFF */
+    float   bfx_level;            /* LEVEL / DEPTH 0..1 */
+    _Atomic int bfx_cut;          /* bumped by RELEASE FX */
+    int     play_quant;           /* PLAY on a stopped deck lines its beat up with the playing deck (SYNC or not) */
     int     brake_ms;             /* vinyl brake when PLAY stops a deck, 0 = instant stop */
     /* audio routing (see engine_routing_apply) */
     int     out_mode;             /* OUT_STEREO, OUT_SPLIT, OUT_QUAD, OUT_TWO */
@@ -364,6 +438,8 @@ void    deck_hotcue_up(Deck *d, int i);             /* pad released: a preview f
 void    deck_hotcue_delete(Deck *d, int i);
 void    deck_jog_ticks(Deck *d, int ticks);         /* MIDI wheel: nudge / scrub / scratch */
 void    deck_jog_touch(Deck *d, int on);
+void    jogdiag_poll(double now);                   /* main thread: log the platter's release / coast events (test builds) */
+extern int g_jogdiag;
 void    deck_jog_search(Deck *d, int ticks);        /* fast search */
 float   trim_gain(float knob);                      /* 0..1 knob -> linear gain (0, 1, 3.98) */
 float   eq_band_gain(float knob);                   /* 0..1 knob -> linear gain */
@@ -545,6 +621,10 @@ enum {
     /* relative CC (64 +- n; BROWSE_SCROLL / CRATE_SCROLL two's complement): the handler gets the signed delta */
     ACT_A_JOG, ACT_B_JOG, ACT_A_JOG_TOP, ACT_B_JOG_TOP, ACT_A_JOG_SEARCH, ACT_B_JOG_SEARCH,
     ACT_BROWSE_SCROLL, ACT_CRATE_SCROLL,
+    /* Beat FX (added last, so the numbers above stay the same) */
+    ACT_BFX_NEXT, ACT_BFX_PREV, ACT_BFX_BEAT_DOWN, ACT_BFX_BEAT_UP, ACT_BFX_ON, ACT_BFX_RELEASE,
+    ACT_BFX_LEVEL, ACT_BFX_CH1, ACT_BFX_CH2, ACT_BFX_DECK_A, ACT_BFX_DECK_B, ACT_BFX_DECK_BOTH,
+    ACT_BFX_ON_2, ACT_BFX_RELEASE_2, ACT_BFX_CH3, ACT_BFX_ON_3, ACT_BFX_RELEASE_3,
     NACT
 };
 typedef struct { uint8_t type, ch, num; } MidiBind;      /* type 0 none, 1 note, 2 CC */
@@ -634,7 +714,7 @@ typedef struct {
     int   settings;               /* settings page open (from the browser) */
     int   set_sel;
     int   set_scroll;             /* first visible settings row */
-    int   sub;                    /* settings submenu: 0 none, 1 mapping, 2 audio */
+    int   sub;                    /* settings submenu: 0 none, 1 mapping, 2 audio, 3 credits, 4 effects */
     int   sub_sel, sub_scroll;
     int   map_wait;               /* waiting for a pad button to assign */
     Uint32 map_wait_until;
@@ -643,7 +723,7 @@ typedef struct {
 
 /* ---- settings (main.c) -------------------------------------------------- */
 typedef struct {
-    int skin;                     /* 0 classic, 1 neon, 2 daylight, 3 candy, 4 retro, 5 booth, 6 sakura, 7 red wave, 8 midnight, 9 graphite */
+    int skin;                     /* 0 classic, 1 neon, 2 daylight, 3 candy, 4 retro, 5 booth, 6 sakura, 7 redwave, 8 midnight, 9 graphite */
     int fps;                      /* 30 / 60 */
     int hpf_hz;
     int headroom_db;              /* 0, -3, -6, -9 */
@@ -653,8 +733,8 @@ typedef struct {
     int show_stats;
     int zoom_default;             /* seconds */
     int xcurve;
-    int fx[2][2];                 /* [deck][0 stick up, 1 stick down] */
-    int play_quant;               /* 0 off, 1 quantized while SYNC is on */
+    int fx[2][2];                 /* [deck][0 stick up / filter knob right, 1 stick down / knob left] */
+    int play_quant;               /* 0 off, 1 PLAY lines up with the playing deck */
     int out_mode, master_mono, cue_mix, cue_level;      /* percent for mix / level */
     int hp_auto;                  /* headphones play the master while no deck cue is on */
     int bpm_range;                /* tempo analysis range: 0 AUTO, k = (50 + 10k) .. 2x that BPM */
@@ -670,34 +750,48 @@ typedef struct {
     char helper_source[CRATE_NAME_MAX + 16];
     int helper_sort, helper_sort_desc, helper_sidebar, helper_sidebar_w;
     int key_notation;             /* KEYN_CAMELOT (default), KEYN_MUSICAL, KEYN_OPENKEY */
-    int feeds;                    /* Red Wave: send the stream feeds over loopMIDI (feeds.c); per session only:
-                                   * always starts off, never saved (Red Wave and Mixxx must not both feed) */
-    char midi_ignore[256];        /* Red Wave: "name1;name2;..." MIDI ports treated as virtual (plat_midi_set_ignore);
+    int feeds;                    /* Redwave: send the stream feeds over loopMIDI (feeds.c); per session only:
+                                   * always starts off, never saved (Redwave and Mixxx must not both feed) */
+    char midi_ignore[256];        /* Redwave: "name1;name2;..." MIDI ports treated as virtual (plat_midi_set_ignore);
                                    * settings.conf only, "" = none */
-    char feed_port[4][64];        /* Red Wave: stream feed port names, settings.conf feed_port_bpm / _samplers / _hud /
+    char feed_port[4][64];        /* Redwave: stream feed port names, settings.conf feed_port_bpm / _samplers / _hud /
                                    * _lights (plat_midi_set_feed_ports); trimmed, "" = the default; restart to change */
+    int bfx_effect, bfx_beat, bfx_tails;   /* Beat FX at start: FX_* type, BFX_BEATS index; echo / reverb tails */
+    char ratings_file[1024];      /* Redwave: song ratings JSON (ratings.c), settings.conf only; "" = off */
+    int smp_volume;               /* Redwave: sampler volume in percent (g_smp_gain x 100): Settings 0..150 in 5 % steps,
+                                   * the SMP_GAIN knob 0..200; settings.conf smp_volume, missing = 100 */
 } Settings;
 extern Settings g_set;
-#define NSETTINGS 23
-#define SET_BRAKE 15
-#define SET_LEDS 16
-#define SET_BPM_RANGE 17
-#define SET_KEYNOTE 18
-#define SET_FEEDS 19                   /* Red Wave: Send stream feeds (loopMIDI) */
-#define SET_MAPPING 20
-#define SET_AUDIO 21
-#define SET_CREDITS 22                 /* sub-pages: g_ui.sub 1 mapping, 2 audio, 3 credits */
+#define NSETTINGS 21
+#define SET_PLAYQ 10
+#define SET_BRAKE 11
+#define SET_LEDS 12
+#define SET_BPM_RANGE 13
+#define SET_KEYNOTE 14
+#define SET_FEEDS 15                   /* Redwave: Send stream feeds (loopMIDI) */
+#define SET_SMPVOL 16                  /* Redwave: Sampler volume */
+#define SET_EFFECTS 17
+#define SET_MAPPING 18
+#define SET_AUDIO 19
+#define SET_CREDITS 20                 /* sub-pages: g_ui.sub 1 mapping, 2 audio, 3 credits, 4 effects */
 const char *settings_name(int i);
 void        settings_value(int i, char *buf, size_t n);
 void        settings_change(int i, int dir);
 void        settings_save(void);
 void        settings_load(const char *data_dir);
+void        settings_smp_knob(float x);      /* SMP_GAIN knob 0..1: sampler gain 0..2, also the Sampler volume setting */
+int         settings_take_dirty(void);       /* changed outside the Settings page since the last call: save at quit */
 /* audio routing submenu rows (settings.c) */
 #define NAUDIO 9
 const char *audio_row_name(int i);
 void        audio_row_value(int i, char *buf, size_t n);
 void        audio_row_change(int i, int dir);
 void        audio_apply_routing(void);
+/* effects submenu rows (settings.c): the filter knob / stick FX, Beat FX start values, tails */
+#define NEFFECTS 7
+const char *effects_row_name(int i);
+void        effects_row_value(int i, char *buf, size_t n);
+void        effects_row_change(int i, int dir);
 
 extern UiState g_ui;
 /* tempo analysis range (analysis.c): 0 = AUTO, else the lowest BPM of a one-octave range
@@ -719,6 +813,8 @@ float ui_text(int bold, int px, float x, float y, UiCol c, const char *s);   /* 
 float ui_text_w(int bold, int px, const char *s);
 void  ui_text_fit(int bold, int px, float x, float y, float maxw, UiCol c, const char *s);
 void  ui_text_flush(void);
+float ui_stars(float x, float y, float h, int halves, UiCol off);   /* five rating stars, halves 0..10 gold; returns the width */
+float ui_stars_w(float h);
 int   ui_skin_gen(void);                                 /* bumps when the skin changes */
 void ui_draw(SDL_Renderer *r);
 void ui_toast(const char *fmt, ...);
@@ -784,6 +880,23 @@ int   key_rank(int id);                           /* Camelot wheel order 0..23 (
 int   key_transpose(int id, int semis);
 int   key_camelot(int id);                        /* 1..12 */
 int   key_compatible(int a, int b);               /* same key or relative major / minor (same Camelot number) */
+/* songs database (songs.c): <data>/songs.tsv (tools/import_mixxx_songs.py), clean artist / title names;
+ * read-only, loaded once at start: any thread may look up afterwards */
+void  songs_load(const char *data_dir);
+int   songs_get(const char *path, const char **artist, const char **title);   /* 1 if listed; "" = no override */
+int   songs_apply(const char *path, char *title, size_t tn, char *artist, size_t an);   /* overrides the listed fields */
+int   songs_count(void);
+/* song ratings (ratings.c): settings.conf ratings_file, a JSON file another program writes
+ * (see CONTROLS.md); read-only. Main thread only: loaded and reloaded by ratings_poll()
+ * (the file's stamp every 5 s), looked up by the library list and the helper window. */
+typedef struct { float avg; int votes, certified, halves; } Rating;   /* halves: avg in half stars 0..10, 0 when no votes */
+void  ratings_set_file(const char *path);         /* "" = off */
+int   ratings_poll(double now);                   /* 1 if the table changed */
+int   ratings_on(void);
+int   ratings_gen(void);                          /* bumped whenever the table changes */
+int   ratings_count(void);
+int   ratings_find(const char *artist, const char *title, Rating *out);   /* 1 if the song has an entry */
+int   ratings_matched(void);                      /* library tracks (g_lib) that have an entry */
 void  keys_import_load(const char *data_dir);     /* <data>/keys_imported.tsv (tools/import_mixxx_keys.py) */
 int   keys_import_get(const char *path);          /* any thread after the load; 0 if none */
 int   keys_import_count(void);
@@ -800,7 +913,7 @@ int    deck_key_matched(const Deck *d);           /* shifted, and in key with th
 
 /* misc */
 double now_seconds(void);
-/* Stream feeds (feeds.c, Red Wave): the loopMIDI streams of the Mixxx scripts that feed these ports; main thread */
+/* Stream feeds (feeds.c, Redwave): the loopMIDI streams of the Mixxx scripts that feed these ports; main thread */
 void feeds_enable(int on, double now);   /* the setting: opens / closes the ports, final "nothing on air" */
 int  feeds_on(void);
 void feeds_frame(double now);            /* every frame: beats, samplers, HUD; 100 ms ticks: BPM, on air, lights */

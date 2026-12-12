@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* plat.h -- the small set of things that differ per operating system.
  * See plat.c for what each backend does. */
 #pragma once
@@ -12,7 +12,14 @@ int  plat_desktop(void);                          /* 1 = desktop app, 0 = PortMa
 int  plat_mkdir(const char *path);
 int  plat_replace_file(const char *tmp, const char *dst);   /* atomic save: tmp -> dst */
 int  plat_sync_file(FILE *f);                       /* flush f to the disk (before a replace); 0 ok */
-int  plat_is_link(const char *path);                /* a symlink, junction or other reparse point */
+int  plat_is_link(const char *path);
+/* Redwave: read a whole file another program replaces atomically (tmp + replace): on Windows
+ * the file is opened sharing read / write / delete, held open only for the read (a writer's replace
+ * can fail in that moment on Windows: the writer should retry). NULL if missing, unreadable or over max bytes (*len = -2 then); malloc'd, 0-ended. */
+char *plat_read_shared(const char *path, long max, long *len);
+/* Redwave: a cheap "has it changed" stamp of a file (modification time to the 100 ns / ns and
+ * size); 0 if it is not there */
+uint64_t plat_file_stamp(const char *path);                /* a symlink, junction or other reparse point */
 void plat_data_dir(char *out, size_t n);          /* per-user settings folder (desktop) */
 void plat_music_dir(char *out, size_t n);         /* the user's Music folder (desktop) */
 void plat_lower_thread(int niceness);             /* background worker threads */
@@ -38,7 +45,7 @@ int  plat_midi_port_ok(const char *name, int output, const char *filter);
 int  plat_midi_port_virtual(const char *name);
 int  plat_midi_port_feed(const char *name);       /* a configured stream feed port: never an input, never a light output */
 void plat_midi_set_ignore(const char *list);     /* midi_ignore setting: "name1;name2;..." (max 16), counted as virtual */
-/* Stream feeds (Red Wave, feeds.c): output-only ports opened by name from the
+/* Stream feeds (Redwave, feeds.c): output-only ports opened by name from the
  * allow-list above; 1 opened (its name in name), 0 not there. Never in test mode. */
 #define PLAT_FEEDS 4                             /* slots: 0 BPM, 1 samplers, 2 HUD, 3 lights */
 #define PLAT_FEED_NAME_MAX 64                    /* incl. the 0: names up to 63 bytes */

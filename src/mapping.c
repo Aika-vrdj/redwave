@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Button & MIDI mapping for the deck screen.
  *
  * Every deck-screen function is an action; pad buttons point at actions on
@@ -27,7 +27,7 @@ MidiBind g_midi_map[NACT];
 float    g_midi_fx[2];
 static char g_path[1100];
 
-/* hide = 1: left out of the Button & MIDI mapping menu (Red Wave leaves out
+/* hide = 1: left out of the Button & MIDI mapping menu (Redwave leaves out
  * actions most setups don't need). A hidden action still works from mapping.conf and
  * the pad defaults, and load / save keep it. */
 static const struct { const char *key, *name; int deck, cont, hide; } ACT[NACT] = {
@@ -192,7 +192,71 @@ static const struct { const char *key, *name; int deck, cont, hide; } ACT[NACT] 
     [ACT_B_JOG_SEARCH] = { "B_JOG_SEARCH", "Deck B  jog fast search (relative CC)", 1, 2 },
     [ACT_BROWSE_SCROLL] = { "BROWSE_SCROLL", "Browse  scroll (rotary knob, relative CC)", -1, 2 },
     [ACT_CRATE_SCROLL] = { "CRATE_SCROLL", "Library  crate scroll (rotary knob, relative CC)", -1, 2 },
+    /* Beat FX: one unit for deck A, B or both (fx.c) */
+    [ACT_BFX_NEXT]      = { "BFX_NEXT", "Beat FX  FX SELECT: next effect", -1, 0 },
+    [ACT_BFX_PREV]      = { "BFX_PREV", "Beat FX  previous effect (SHIFT + FX SELECT)", -1, 0 },
+    [ACT_BFX_BEAT_DOWN] = { "BFX_BEAT_DOWN", "Beat FX  BEAT LEFT: shorter beat", -1, 0 },
+    [ACT_BFX_BEAT_UP]   = { "BFX_BEAT_UP", "Beat FX  BEAT RIGHT: longer beat", -1, 0 },
+    [ACT_BFX_ON]        = { "BFX_ON", "Beat FX  ON / OFF", -1, 0 },
+    [ACT_BFX_RELEASE]   = { "BFX_RELEASE", "Beat FX  RELEASE FX: off now, no tail (SHIFT + ON / OFF)", -1, 0 },
+    [ACT_BFX_LEVEL]     = { "BFX_LEVEL", "Beat FX  LEVEL / DEPTH (MIDI knob)", -1, 1 },
+    [ACT_BFX_CH1]       = { "BFX_CH1", "Beat FX  channel switch: deck 1 (note on / off)", -1, 0 },
+    [ACT_BFX_CH2]       = { "BFX_CH2", "Beat FX  channel switch: deck 2 (note on / off)", -1, 0 },
+    [ACT_BFX_DECK_A]    = { "BFX_DECK_A", "Beat FX  on deck A", -1, 0 },
+    [ACT_BFX_DECK_B]    = { "BFX_DECK_B", "Beat FX  on deck B", -1, 0 },
+    [ACT_BFX_DECK_BOTH] = { "BFX_DECK_BOTH", "Beat FX  on decks A + B", -1, 0 },
+    /* the FLX4 sends ON / OFF on 0x95 while its switch is on 2: a second note for the same thing */
+    [ACT_BFX_ON_2]      = { "BFX_ON_2", "Beat FX  ON / OFF (second note)", -1, 0, 1 },
+    [ACT_BFX_RELEASE_2] = { "BFX_RELEASE_2", "Beat FX  RELEASE FX (second note)", -1, 0, 1 },
+    [ACT_BFX_CH3]       = { "BFX_CH3", "Beat FX  channel switch: 1&2 note (note on / off)", -1, 0, 1 },
+    [ACT_BFX_ON_3]      = { "BFX_ON_3", "Beat FX  ON / OFF (third note)", -1, 0, 1 },
+    [ACT_BFX_RELEASE_3] = { "BFX_RELEASE_3", "Beat FX  RELEASE FX (third note)", -1, 0, 1 },
 };
+
+/* Beat FX defaults: the Pioneer DDJ-FLX4's BEAT FX section (from the Mixxx DDJ-FLX4 mapping).
+ * Part of the default mapping. A mapping.conf without the line "beatfx_defaults 1" (saved
+ * before Beat FX existed) gets them on load too, each one only where that note / CC is free
+ * (nothing is written then). Every save writes that line, so a binding cleared in the menu
+ * stays cleared. */
+/* grp: defaults that only make sense together are added together or not at all (a channel
+ * switch with one flag, or ON / OFF without its RELEASE, would leave the unit half working) */
+static const struct { int act; uint8_t type, ch, num, grp; } BFX_DEF[] = {
+    { ACT_BFX_CH1, 1, 4, 0x10, 1 }, { ACT_BFX_CH2, 1, 5, 0x11, 1 },
+    { ACT_BFX_NEXT, 1, 4, 0x63, 0 }, { ACT_BFX_PREV, 1, 4, 0x64, 0 },
+    { ACT_BFX_BEAT_DOWN, 1, 4, 0x4A, 0 }, { ACT_BFX_BEAT_UP, 1, 4, 0x4B, 0 },
+    { ACT_BFX_LEVEL, 2, 4, 0x02, 0 },
+    { ACT_BFX_ON, 1, 4, 0x47, 2 }, { ACT_BFX_RELEASE, 1, 4, 0x43, 2 },
+    { ACT_BFX_ON_2, 1, 5, 0x47, 2 }, { ACT_BFX_RELEASE_2, 1, 5, 0x43, 2 },
+    /* in case the switch has a third MIDI channel for 1&2 (the DDJ-400 uses 0x96 0x14; unused on
+     * the FLX4). No ON / RELEASE defaults there: on the FLX4 0x96 is the browse section (0x46 / 0x47
+     * LOAD A / B); BFX_ON_3 / BFX_RELEASE_3 stay as hidden actions to learn */
+    { ACT_BFX_CH3, 1, 6, 0x14, 3 },
+};
+#define NBFX_DEF (int)(sizeof BFX_DEF / sizeof BFX_DEF[0])
+static int bfx_def_owner(int i) {                     /* the other action on this default's note / CC, or 0 */
+    for (int b = 1; b < NACT; b++)
+        if (b != BFX_DEF[i].act && g_midi_map[b].type == BFX_DEF[i].type && g_midi_map[b].ch == BFX_DEF[i].ch && g_midi_map[b].num == BFX_DEF[i].num) return b;
+    return 0;
+}
+static void bfx_defaults(int log) {
+    for (int i = 0; i < NBFX_DEF; i++) {
+        int a = BFX_DEF[i].act, g = BFX_DEF[i].grp, used = 0, j = i;
+        if (g_midi_map[a].type) continue;                 /* already bound: kept */
+        if (g) {                                          /* a group: the first free note taken elsewhere stops all */
+            for (int m = 0; m < NBFX_DEF && !used; m++)
+                if (BFX_DEF[m].grp == g && !g_midi_map[BFX_DEF[m].act].type && (used = bfx_def_owner(m))) j = m;
+        } else used = bfx_def_owner(i);
+        if (used) {
+            if (log) od2_log("mapping: Beat FX default for %s not added: %s %d ch %d is %s%s", ACT[a].key,
+                             BFX_DEF[j].type == 1 ? "note" : "cc", BFX_DEF[j].num, BFX_DEF[j].ch + 1, ACT[used].key,
+                             j != i ? " (its group goes together)" : "");
+            continue;
+        }
+        g_midi_map[a].type = BFX_DEF[i].type; g_midi_map[a].ch = BFX_DEF[i].ch; g_midi_map[a].num = BFX_DEF[i].num;
+        if (log) od2_log("mapping: Beat FX default added: %s %d ch %d -> %s", BFX_DEF[i].type == 1 ? "note" : "cc",
+                         BFX_DEF[i].num, BFX_DEF[i].ch + 1, ACT[a].key);
+    }
+}
 
 const char *action_name(int a) { return a > 0 && a < NACT ? ACT[a].name : "--"; }
 int action_deck(int a) { return a > 0 && a < NACT ? ACT[a].deck : -1; }
@@ -226,6 +290,7 @@ void mapping_defaults(void) {
     s[B_LEFT] = ACT_XF_A; s[B_RIGHT] = ACT_XF_B; s[B_DOWN] = ACT_XF_CENTRE; s[B_UP] = ACT_QUANTIZE;
     s[B_L3] = ACT_A_TEMPO0; s[B_R3] = ACT_B_TEMPO0;
     memset(g_midi_map, 0, sizeof g_midi_map);
+    bfx_defaults(0);                                  /* the DDJ-FLX4's BEAT FX section */
 }
 
 /* ---- doing things -------------------------------------------------------- */
@@ -314,6 +379,14 @@ static void action_down(int a) {
     case ACT_A_KEY_DOWN: deck_key_shift(A, -1); break; case ACT_B_KEY_DOWN: deck_key_shift(B, -1); break;
     case ACT_A_KEY_RESET: deck_key_reset(A); break;   case ACT_B_KEY_RESET: deck_key_reset(B); break;
     case ACT_A_KEY_SYNC: deck_key_sync(A); break;     case ACT_B_KEY_SYNC: deck_key_sync(B); break;
+    case ACT_BFX_NEXT: bfx_select(+1); break;         case ACT_BFX_PREV: bfx_select(-1); break;
+    case ACT_BFX_BEAT_UP: bfx_beat(+1); break;        case ACT_BFX_BEAT_DOWN: bfx_beat(-1); break;
+    case ACT_BFX_ON: case ACT_BFX_ON_2: case ACT_BFX_ON_3: bfx_toggle(); break;
+    case ACT_BFX_RELEASE: case ACT_BFX_RELEASE_2: case ACT_BFX_RELEASE_3: bfx_release(); break;
+    case ACT_BFX_CH1: bfx_channel(0, 1); break;      case ACT_BFX_CH2: bfx_channel(1, 1); break;
+    case ACT_BFX_CH3: bfx_channel(2, 1); break;
+    case ACT_BFX_DECK_A: bfx_route(1); break;         case ACT_BFX_DECK_B: bfx_route(2); break;
+    case ACT_BFX_DECK_BOTH: bfx_route(3); break;
     default:
         if (a >= ACT_SMP_1 && a <= ACT_SMP_16) sampler_trigger(a - ACT_SMP_1);   /* one-shot: release does nothing */
         else if (a >= ACT_A_HOTCUE_1 && a <= ACT_A_HOTCUE_8) deck_hotcue(A, a - ACT_A_HOTCUE_1);
@@ -334,6 +407,9 @@ static void action_up(int a) {
     /* SHIFT pressed mid-hold: the FLX4 sends the pad's release as the delete pad's note off */
     else if (a >= ACT_A_HOTCUE_DEL_1 && a <= ACT_A_HOTCUE_DEL_8) deck_hotcue_up(&g_eng.deck[0], a - ACT_A_HOTCUE_DEL_1);
     else if (a >= ACT_B_HOTCUE_DEL_1 && a <= ACT_B_HOTCUE_DEL_8) deck_hotcue_up(&g_eng.deck[1], a - ACT_B_HOTCUE_DEL_1);
+    else if (a == ACT_BFX_CH1) bfx_channel(0, 0);     /* the switch left that position (note off / 0x00) */
+    else if (a == ACT_BFX_CH2) bfx_channel(1, 0);
+    else if (a == ACT_BFX_CH3) bfx_channel(2, 0);
 }
 
 /* relative controls: jog wheels are 64-centred, delta = value - 64 (DDJ-FLX4 and
@@ -422,9 +498,10 @@ static void action_value(int a, int v) {
     }
     case ACT_CUE_MIX: g_eng.cue_mix = x; g_set.cue_mix = (int)lroundf(x * 100); break;
     case ACT_CUE_VOL: g_eng.cue_level = x; g_set.cue_level = (int)lroundf(x * 100); break;
-    case ACT_SMP_GAIN: g_smp_gain = x * 2.f; break;               /* 0..2, centre = unity */
+    case ACT_SMP_GAIN: settings_smp_knob(x); break;               /* 0..2, centre = unity; also Settings > Sampler volume */
     case ACT_A_TRIM: case ACT_B_TRIM:                               /* centre detent = 0 dB */
         g_eng.deck[a == ACT_B_TRIM].trim = abs(v - 64) <= 1 ? 0.5f : x; break;
+    case ACT_BFX_LEVEL: bfx_level(x); break;
     }
 }
 
@@ -511,6 +588,7 @@ void mapping_save(void) {
         MidiBind *m = &g_midi_map[a];
         if (m->type) fprintf(f, "midi %s %d %d %s\n", m->type == 1 ? "note" : "cc", m->ch + 1, m->num, ACT[a].key);
     }
+    fprintf(f, "beatfx_defaults 1\n");                /* the Beat FX defaults were offered once (see bfx_defaults) */
     if (fclose(f) == 0) plat_replace_file(tmp, g_path); else remove(tmp);
     od2_log("mapping: saved");
 }
@@ -521,10 +599,12 @@ void mapping_load(const char *data_dir) {
     FILE *f = fopen(g_path, "r");
     if (!f) return;
     memset(g_pad_map, 0, sizeof g_pad_map);
-    char line[256];
+    memset(g_midi_map, 0, sizeof g_midi_map);         /* the file's MIDI only (the defaults' Beat FX notes come below) */
+    char line[256]; int bfx_seen = 0;
     while (fgets(line, sizeof line, f)) {
         char w1[16], w2[16], w3[16], w4[32]; int ch, num;
-        if (sscanf(line, "pad %15s %15s %31s", w2, w3, w4) == 3) {
+        if (!strncmp(line, "beatfx_defaults", 15)) bfx_seen = 1;
+        else if (sscanf(line, "pad %15s %15s %31s", w2, w3, w4) == 3) {
             int b = btn_by_name(w3), a = act_by_key(w4), l = !strcmp(w2, "select");
             if (b >= 0 && b != B_SELECT && a && !action_continuous(a) && !(l && b == B_START)) g_pad_map[l][b] = a;
         } else if (sscanf(line, "midi %15s %d %d %31s", w1, &ch, &num, w4) == 4) {
@@ -536,6 +616,7 @@ void mapping_load(const char *data_dir) {
         }
     }
     fclose(f);
+    if (!bfx_seen) bfx_defaults(1);                   /* a file from before Beat FX: offer its defaults once */
     if (!pad_count(ACT_BROWSER)) {                    /* never lock the user out */
         int b = g_pad_map[0][B_START] ? -1 : B_START;
         if (b < 0) for (int i = 0; i < B_COUNT && b < 0; i++) if (i != B_SELECT && !g_pad_map[0][i]) b = i;
@@ -635,6 +716,7 @@ static void midi_bytes(const uint8_t *buf, int r) {
         if (g_have < g_need) continue;
         g_have = 0;                                   /* running status keeps g_st */
         int hi = g_st & 0xF0, ch = g_st & 0x0F;
+        bfx_midi_log(g_st, g_d[0], g_d[1]);           /* the Beat FX section, raw (what does the switch send?) */
         if (hi == 0x90 || hi == 0x80) midiout_input_note(g_st, g_d[0]);   /* FLX4: echo pad-mode presses first */
         if (hi == 0x90) midi_message(g_d[1] ? 1 : 0, ch, g_d[0], g_d[1]);
         else if (hi == 0x80) midi_message(0, ch, g_d[0], 0);

@@ -1,6 +1,6 @@
-Red Wave 1.0.1 (a modified decks4all 1.0) -- macOS
+Redwave 1.1.0 (a modified decks4all 1.0) -- macOS
 by Kim Schultz  ·  @kimschultz.jpg  ·  kimschultz.com.br
-Modified for Red Wave by Aika, 2026. Not affiliated with or endorsed by the
+Modified for Redwave by Aika, 2026. Not affiliated with or endorsed by the
 original author.
 
 BUILD (once, on your Mac)
@@ -25,7 +25,7 @@ CONTROLS
   CoreMIDI. Full list: port/decks4all/CONTROLS.md
 
 BUGS & IDEAS
-  Found a bug, or have an idea? Please open an issue on the Red Wave GitHub
+  Found a bug, or have an idea? Please open an issue on the Redwave GitHub
   repo, with what you were doing and the log.txt from the folder below.
   Thank you!
 

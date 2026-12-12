@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Platform layer: everything that differs between Linux handhelds, Linux
  * desktops, Windows and macOS lives here, so the rest of the code is plain C
  * plus SDL2.
@@ -91,6 +91,57 @@ int plat_sync_file(FILE *f) {
 #endif
 }
 
+char *plat_read_shared(const char *path, long max, long *len) {
+    *len = -1;
+#if defined(_WIN32)
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) { CloseHandle(h); return NULL; }
+    if (sz.QuadPart > max) { CloseHandle(h); *len = -2; return NULL; }
+    char *b = malloc((size_t)sz.QuadPart + 1);
+    if (!b) { CloseHandle(h); return NULL; }
+    DWORD got = 0; long n = 0;
+    while (n < (long)sz.QuadPart && ReadFile(h, b + n, (DWORD)(sz.QuadPart - n), &got, NULL) && got > 0) n += (long)got;
+    CloseHandle(h);
+    if (n != (long)sz.QuadPart) { free(b); return NULL; }   /* short read: "cannot read", tried again */
+#else
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0) { fclose(f); return NULL; }
+    if (st.st_size > max) { fclose(f); *len = -2; return NULL; }
+    char *b = malloc((size_t)st.st_size + 1);
+    if (!b) { fclose(f); return NULL; }
+    long n = (long)fread(b, 1, (size_t)st.st_size, f);
+    fclose(f);
+    if (n != (long)st.st_size) { free(b); return NULL; }
+#endif
+    b[n] = 0; *len = n;
+    return b;
+}
+
+uint64_t plat_file_stamp(const char *path) {
+#if defined(_WIN32)
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a)) return 0;
+    uint64_t t = (uint64_t)a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime;
+    uint64_t s = (uint64_t)a.nFileSizeHigh << 32 | a.nFileSizeLow;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+#  if defined(__APPLE__)
+    uint64_t t = (uint64_t)st.st_mtimespec.tv_sec * 1000000000u + (uint64_t)st.st_mtimespec.tv_nsec;
+#  else
+    uint64_t t = (uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec;
+#  endif
+    uint64_t s = (uint64_t)st.st_size;
+#endif
+    uint64_t h = t * 0x9E3779B97F4A7C15ull ^ (s + 0x632BE59BD9B4E019ull);
+    return h ? h : 1;
+}
+
 int plat_is_link(const char *path) {
 #if defined(_WIN32)
     DWORD a = GetFileAttributesA(path);               /* the manifest makes the A calls UTF-8 */
@@ -106,7 +157,12 @@ void plat_data_dir(char *out, size_t n) {
      *   Windows  %APPDATA%\decks4all
      *   macOS    ~/Library/Application Support/decks4all
      *   Linux    ~/.local/share/decks4all  */
+#ifdef RW_TEST_BUILD
+    /* test builds keep their own folder (%APPDATA%\redwave-test), however they are started */
+    char *p = SDL_GetPrefPath("", "redwave-test");
+#else
     char *p = SDL_GetPrefPath("", "decks4all");
+#endif
     if (!p) { snprintf(out, n, "./data"); return; }
     size_t l = strlen(p);
     while (l && (p[l - 1] == '/' || p[l - 1] == '\\')) p[--l] = 0;
@@ -206,7 +262,7 @@ static int has_ci(const char *s, const char *w) {
     }
     return 0;
 }
-/* Red Wave: midi_ignore in settings.conf ("name1;name2;..."): the user's own
+/* Redwave: midi_ignore in settings.conf ("name1;name2;..."): the user's own
  * virtual ports, which can have any name. A port whose name contains one of
  * them (case-insensitive) counts as virtual. Set once by settings_load(). */
 #define MIDI_IGNORE_MAX 16
@@ -234,7 +290,7 @@ int plat_midi_port_virtual(const char *name) {
     for (int i = 0; i < g_nignore; i++) if (has_ci(name, g_ignore[i])) return 1;   /* midi_ignore */
     return plat_midi_port_feed(name);
 }
-/* Red Wave: the stream feed port names, settings.conf feed_port_bpm / _samplers /
+/* Redwave: the stream feed port names, settings.conf feed_port_bpm / _samplers /
  * _hud / _lights (bounded, trimmed; empty = the default). Set once by settings_load()
  * before the first MIDI poll and only read on the main thread afterwards. */
 const char *const PLAT_FEED_DEFAULT[PLAT_FEEDS] = { "RedWave BPM", "RedWave Samplers", "RedWave HUD", "RedWave Lights" };
@@ -262,7 +318,7 @@ void plat_midi_set_feed_ports(const char *const names[PLAT_FEEDS]) {
 const char *plat_midi_feed_name(int slot) {
     return slot >= 0 && slot < PLAT_FEEDS ? g_feed_name[slot] : "";
 }
-/* Red Wave: the stream feed ports (the four configured names above). Red Wave
+/* Redwave: the stream feed ports (the four configured names above). Redwave
  * only ever opens them as outputs, through plat_midi_feed_open() and only while
  * its setting is on. Here they are refused for everything else -- never an input
  * (even when OD2_MIDI_DEV names one: what goes out to loopMIDI comes straight
@@ -618,7 +674,7 @@ void plat_midi_close(void) {}
 MIDI_OUT_STUBS
 #endif
 
-/* ---- MIDI: stream feed outputs (Red Wave) --------------------------------------------
+/* ---- MIDI: stream feed outputs (Redwave) --------------------------------------------
  * Up to PLAT_FEEDS output-only ports, opened by name: the exact name first,
  * else the first port whose name contains it (case-insensitive), and only if
  * plat_midi_port_feed() lists it (the allow-list). Never an input, never in

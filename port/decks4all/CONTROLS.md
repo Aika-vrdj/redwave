@@ -1,10 +1,10 @@
-# Red Wave — 1.0 (a modified decks4all)
+# Redwave — 1.1.0 (a modified decks4all)
 
 Two decks on one 720x720 screen, XDJ-style. Runs on PortMaster handhelds
 and on Windows, macOS and Linux computers (see *On a computer*).
 
 By Kim Schultz · @kimschultz.jpg · kimschultz.com.br
-Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md). On Windows the
+Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md). On Windows the
 program is `redwave.exe`; the data folder keeps the name decks4all for
 compatibility, so settings carry over.
 
@@ -19,7 +19,9 @@ in `log.txt` (`screen:` line).
 ## Getting started
 Opens on BROWSE, in the folder you browsed last (at first: the music
 folder). D-pad picks a track, **Y** loads it to deck A, **B** to deck B.
-**START** closes / reopens the browser.
+**START** closes / reopens the browser. A song that was on air for 15 s
+this session shows greyed; with a ratings file its stars sit left of the
+BPM (see *Song ratings*).
 
 **Folders:** the browser shows the folder you are in: **UP A FOLDER** first,
 then its folders, then its tracks. **D-pad RIGHT** (or Y / B on a folder)
@@ -60,7 +62,7 @@ lines match across the whole screen, not only under the playhead.
 
 D-pad: ◀ ▶ crossfader (hold to slide) · ▲ ▼ waveform zoom.
 
-Red Wave has no hint bar under the decks (decks4all showed the current
+Redwave has no hint bar under the decks (decks4all showed the current
 mapping in two lines there): the waveforms use that space. BROWSE, Settings,
 the mapping page and the grid editor still show their button hints at the
 bottom. On a computer those show keyboard keys after you press a key, and
@@ -95,23 +97,85 @@ After a trick that stick does nothing until it is back in the centre, so the
 SELECT layer's tempo / volume don't move by accident.
 
 ## Settings (from BROWSE, press R2)
-A scrolling list: skin (CLASSIC / NEON / DAYLIGHT / CANDY / RETRO / BOOTH / SAKURA / RED WAVE / MIDNIGHT / GRAPHITE), frame rate (60 / 30),
+A scrolling list: skin (CLASSIC / NEON / DAYLIGHT / CANDY / RETRO / BOOTH / SAKURA / REDWAVE / MIDNIGHT / GRAPHITE), frame rate (60 / 30),
 HPF lock frequency (300–1500 Hz, default 600), master headroom (0 / -3 / -6 /
 -9 dB), key lock on new decks, pitch range (±6 / ±10 / ±16 / WIDE ±100 %),
-quantize, DSP/FPS readout, default waveform zoom, crossfader curve, and the
-four stick FX: **Deck A stick UP / DOWN, Deck B stick UP / DOWN**,
-**Play button quantization**, **BPM range** (AUTO, or one octave from
+quantize, DSP/FPS readout, default waveform zoom, crossfader curve,
+**Play button quantization** (OFF / ON (lines up with the playing deck), see
+below), **BPM range** (AUTO, or one octave from
 60 - 120 up to 130 - 260 BPM: track analysis puts every BPM inside it),
 **Vinyl brake on stop** (OFF / 250 / 500 / 1000 / 2000 ms, see CDJ behaviour),
 **Controller lights** (ON / OFF: the MIDI controller's button lights, see below),
 **Send stream feeds (loopMIDI)** (OFF at every start, see below),
+**Sampler volume** (OFF, 5 - 150 % in 5 % steps, default 100 %: the level of
+the sampler pads, changes live; saved as `smp_volume`; a mapped SMP_GAIN knob
+sets the same value, up to 200 %),
 **Key notation** (CAMELOT "8A" (default) / MUSICAL "Am" / OPEN KEY "1m": how
 keys are shown on the deck screen, in BROWSE and in the library window; the
 KEY column always sorts around the Camelot wheel),
-two submenus: **Button & MIDI mapping** and
+three submenus: **Effects** (see below), **Button & MIDI mapping** and
 **Audio routing & headphone cue**, and **Credits** (author and libraries). D-pad
 up/down chooses, left/right changes (live), B or R2 goes back and saves to
 `data/settings.conf`.
+
+### Effects (Settings > Effects)
+- **Deck A stick UP / DOWN, Deck B stick UP / DOWN** -- the two effects of each
+  deck's stick (list below). On a computer these rows are called **Deck A filter
+  knob RIGHT / LEFT, Deck B filter knob RIGHT / LEFT**: a MIDI filter knob (A_FX /
+  B_FX) turned right plays the UP effect, left the DOWN effect, centre = off.
+  Default HIGH-PASS up / right, LOW-PASS down / left. Saved as `fx_au`, `fx_ad`,
+  `fx_bu`, `fx_bd`, as before.
+- **Beat FX start effect** (ECHO, REVERB, ROLL, GATE, CRUSH, FLANGER, NOISE; default
+  ECHO) and **Beat FX start beat** (1/4, 1/2, 3/4, 1, 2, 4 beats; default 1/2): what
+  the Beat FX unit is set to when the app starts. Changing one here sets the unit
+  right away too. Saved as `bfx_effect`, `bfx_beat`.
+- **Echo/reverb tails** (default ON): after Beat FX OFF, echo and reverb stop taking
+  new sound but ring out. OFF: they stop at once, like the other effects. Saved as
+  `bfx_tails`.
+
+### Beat FX (one effect unit, made for the DDJ-FLX4's BEAT FX section)
+One effect for deck A, deck B or both, each deck with its own BPM and beat grid.
+It sits after the channel fader and crossfader, so an echo keeps ringing when you
+pull the fader down (echo out); the headphone cue hears the deck without it.
+- **FX SELECT** next effect, **SHIFT + FX SELECT** previous one (ECHO, REVERB, ROLL,
+  GATE, CRUSH, FLANGER, NOISE; wraps around). A toast shows it.
+- **BEAT LEFT / RIGHT** the beat: 1/4, 1/2, 3/4, 1, 2, 4 (wraps around). ECHO repeats
+  at that beat, ROLL loops that many beats, GATE chops at it, FLANGER sweeps over 8 x
+  that, REVERB gets longer with it; CRUSH and NOISE ignore it. NOISE follows the deck's
+  channel fader and crossfader, and an empty deck gets none. SHIFT + BEAT LEFT /
+  RIGHT (AUTO / TAP on the FLX4) do nothing.
+- **LEVEL / DEPTH** wet / dry: 0 = only the dry deck, full = the whole effect
+  (smoothed, no zipper noise).
+- **ON / OFF**: the effect fades in / out over 12 ms (no click). With *Echo/reverb
+  tails* ON, echo and reverb ring out after OFF until they are silent.
+  **SHIFT + ON / OFF = RELEASE FX**: off at once, no tail. The ON / OFF light is lit
+  while the effect is on (the *Controller lights* setting applies).
+- **Channel switch 1 / 2 / 1&2** picks the deck(s). The FLX4 sends it as two
+  flags (deck 1 on note 0x10 of MIDI channel 5, deck 2 on note 0x11 of channel 6;
+  on / off), and only when the switch moves: Redwave starts at **A+B** and follows the
+  switch from its first move. (Redwave asks the FLX4 for its control positions at
+  connect, as the Mixxx script does; if the FLX4 answers with the switch, that is
+  used at once.) A controller that sends the 1&2 position as a note of its own
+  (MIDI channel 7, note 0x14, as on the DDJ-400) works too; ON / OFF and RELEASE FX
+  for such a channel can be learned (`BFX_ON_3`, `BFX_RELEASE_3`, hidden, set them in
+  `mapping.conf`). `log.txt` lists the raw Beat FX section messages
+  (`bfx midi: 94 10 7f`, at most 40 a minute), to see what a controller really sends.
+  One toast shows where the switch ended up.
+- The deck screen shows one line under the crossfader: a light (filled = on,
+  outlined = a tail still ringing), the effect, the beat and the deck(s).
+
+DDJ-FLX4 notes (part of the default mapping; a `mapping.conf` from before Beat FX
+gets them when it is loaded, wherever that note is still free, see `beatfx_defaults`
+below): `midi note 5 16 BFX_CH1`, `midi note 6 17 BFX_CH2`, `midi note 5 99 BFX_NEXT`,
+`midi note 5 100 BFX_PREV`, `midi note 5 74 BFX_BEAT_DOWN`, `midi note 5 75 BFX_BEAT_UP`,
+`midi cc 5 2 BFX_LEVEL`, `midi note 5 71 BFX_ON`, `midi note 5 67 BFX_RELEASE`, and
+`midi note 6 71 BFX_ON_2` / `midi note 6 67 BFX_RELEASE_2` (the FLX4 sends ON / OFF on
+channel 6 while its switch is on 2), and, in case the switch uses a third channel,
+`midi note 7 20 BFX_CH3` (these extra notes are hidden in the menu; channel 7 has
+no ON / OFF default, since on the FLX4 its 71 is LOAD B). Other
+controllers: learn the Beat FX actions in Settings > Button & MIDI mapping (the
+last rows, with a yellow tab); BFX_DECK_A / BFX_DECK_B / BFX_DECK_BOTH pick the
+deck(s) from any button.
 
 ### Stick FX (all light on the CPU)
 - **LOW-PASS / HIGH-PASS** 24 dB/oct sweep; the last part of the push fades to silence.
@@ -181,16 +245,26 @@ holding the pad and it keeps playing after you let go, as on a CDJ. The
 delete actions (A_HOTCUE_DEL_1..8, on SHIFT + pad on the FLX4) are
 unchanged; pressing SHIFT while you hold a pad still ends the preview when
 you let go. If the pad is deleted during its preview, letting go stops on
-the main cue. A preview cancels a quantized PLAY that was waiting for the
-other deck's beat (as CUE does): press PLAY again after it. During a pad's preview the CUE light stays dark and PLAY is lit.
+the main cue. During a pad's preview the CUE light stays dark and PLAY is lit.
 
 **Hidden in the mapping menu.** To keep the list short, actions most setups
 don't need are not listed in Settings > Button & MIDI mapping: KEY LOCK,
 HPF LOCK, tempo to 0, EQ reset (flat), beat grid undo the last snap, vinyl
 brake and key shift back to 0 (each for A and B), crossfader towards A / B
 (hold), crossfader hard A / hard B / centre, quantize on / off, Open BROWSE,
-and Browse selection up / down. They still work: on the default pad buttons,
+and Browse selection up / down, and the Beat FX second notes (BFX_ON_2,
+BFX_RELEASE_2, BFX_CH3, BFX_ON_3, BFX_RELEASE_3). They still work: on the default pad buttons,
 and from any line in `mapping.conf` (which keeps them when the app saves it).
+
+**Beat FX defaults in an older `mapping.conf`.** The default mapping has the
+DDJ-FLX4's Beat FX notes (see *Beat FX*). A `mapping.conf` without the line
+`beatfx_defaults 1` (saved before Beat FX existed) gets them when it is
+loaded, each one only if no other action uses that note or CC (`log.txt` says
+which were added and which were left out); nothing is written then. Some go
+together or not at all: the two channel switch notes; ON / OFF and RELEASE FX
+with their second notes. Every save
+of the mapping writes `beatfx_defaults 1`, so a Beat FX binding you clear stays
+cleared.
 
 **Tempo fader pickup.** A MIDI tempo fader sets the tempo to where it is.
 When something else has moved that deck's tempo since (SYNC, TEMPO 0, RESET
@@ -241,7 +315,7 @@ both sides).
   Changes apply at once. If the chosen device is unplugged, sound falls back
   to what is there; plug it back and it is picked up again.
 - **Deck A / Deck B headphone cue** -- which decks you hear in the headphones
-  (after the stick FX, before the channel fader). Also mappable to buttons.
+  (after the stick FX, before the channel fader and Beat FX). Also mappable to buttons.
 - **Headphone cue / master mix** -- what you hear while a deck cue is on
   (cue only ... master only), **Headphone level**, **Master channel**
   (stereo / mono).
@@ -287,12 +361,17 @@ file beside the analysis cache), work at once on a deck holding the track,
 and survive re-analysis. Edited tracks show **GRID** in the browser.
 
 ### Play button quantization
-- **NOT QUANTIZED** (default): PLAY starts at once, as before; SYNC then pulls
-  the deck into phase.
-- **QUANTIZED (with SYNC)**: on a deck with SYNC on, PLAY arms the deck
-  (**WAIT BEAT** blinks) and it starts on the exact sample where the other
-  deck's beat lines up with it -- already in phase. Press PLAY again to cancel.
-  With SYNC off, or the other deck stopped, PLAY starts at once.
+- **OFF** (default): PLAY starts the deck exactly where it is; SYNC then
+  pulls it into phase.
+- **ON (lines up with the playing deck)**: PLAY still starts at once, but
+  the deck is moved by the smallest amount (at most half a beat) so its beats
+  land on the other deck's beats, whenever you press it. With SYNC it stays
+  locked; without SYNC it lines up at the start and then runs at its own
+  tempo (half / double tempo lines up on the faster deck's beats). Nothing
+  moves when the other deck is stopped, braking, spinning or scratched, when
+  either deck has no beat grid, when the tempos are more than 8 % apart, when
+  both decks start together, or when PLAY ends a CUE / hot cue preview or a
+  platter spin.
 
 ## CDJ behaviour
 - PLAY while playing: with **Vinyl brake on stop** set (default 1000 ms) the
@@ -305,9 +384,57 @@ and survive re-analysis. Edited tracks show **GRID** in the browser.
 - CUE while stopped somewhere new: sets the cue there (snapped to the beat).
 - Hold CUE: plays from the cue until you let go. Press PLAY while holding to keep going.
 - SYNC matches tempo and locks the beat phase; moving that deck's tempo turns it off.
+- MIDI jog wheel (top platter): flick it and let go at 4x play speed or more
+  and the record keeps spinning, easing back to play speed (on a paused deck
+  it spins down and stays paused; PLAY during that spin plays on from
+  there). Touch it, PLAY, CUE, a hot cue, a jump or BRAKE ends the spin. The
+  wheel's own free spinning after you let go is ignored, so it never jumps
+  the track.
 - A deck that is playing will not accept a new track (pause it first).
 - HPF LOCK is a fixed high-pass latched on top of the stick FX; it fades
   in and out over 15 ms, so you can punch it on the beat without clicks.
+
+## Song names (`songs.tsv`)
+Artist and title come from `songs.tsv` in the data folder when it lists the
+track (one line per song: path, artist, title, separated by tabs; an empty
+field keeps the usual name), else from a crate's `#EXTINF` line, else from the
+file's tags, else from the file name. Used everywhere a name shows: BROWSE,
+the library window (search and sort too), the deck, `nowplaying.json` and
+`history.jsonl`. `tools/import_mixxx_songs.py --out <data folder>/songs.tsv`
+makes the file once from the names in Mixxx's library (it opens Mixxx's
+database read-only; `--dry-run` writes nothing, `--compare N` shows N files'
+tags next to Mixxx's names, `--overwrite` replaces an existing file). Restart
+Redwave to load it. The music files are never changed; the app only reads
+the file.
+
+## Song ratings (`ratings_file`)
+Stars from 0 to 5 next to each rated song: in BROWSE left of the BPM (from 600
+px wide), and as a RATING column in the library window (stars, votes, sortable).
+Another program writes the ratings, for example a stream bot where viewers
+rate the song on air; Redwave only reads them. Set the file in
+`settings.conf` (there is no Settings row; empty = off, the default):
+
+    ratings_file = C:/path/to/ratings.json
+
+The file is UTF-8 JSON, one object with one object per song:
+
+    {
+      "Artist - Title": { "artist": "Artist", "title": "Title",
+                          "avg": 4.67, "votes": 3, "certified": true }
+    }
+
+- `avg` 0-5, shown rounded to the nearest half star; `votes` the number of
+  votes (0 = no stars); `certified` (optional) draws a thin gold line under
+  the stars. Other fields are ignored.
+- A song matches a track by `artist` and `title` (any case; accents like é
+  count as e), else by its key against "artist - title" of the track (a track
+  without an artist: its title). Use the names the deck shows (`songs.tsv`
+  first), as `nowplaying.json` has them.
+- Checked every 5 seconds: a new vote shows within seconds. Write the file
+  whole and replace it (write a temporary file, then rename it over the old
+  one); Redwave never locks it. A file that is not valid JSON (or over
+  4 MB) is skipped and the last good ratings stay; a missing file shows no
+  stars.
 
 ## Musical keys
 - **Where the key comes from:** the track's own key tag (TKEY, any notation:
@@ -393,13 +520,13 @@ and survive re-analysis. Edited tracks show **GRID** in the browser.
     feed ports, and the user's own loopMIDI ports listed in `midi_ignore`)
     are never opened on their own, and never get lights: set `OD2_MIDI_DEV` to a part of a port's
     name to use it as an input (never one of the four feed ports:
-    Red Wave only sends to those). Lights go to the FLX4, or to the device that
+    Redwave only sends to those). Lights go to the FLX4, or to the device that
     `OD2_MIDI_DEV` names.
   - `midi_ignore` (in `settings.conf`, no menu): your own virtual ports, which
     can have any name, as parts of their names separated by `;` (up to 16,
     any case), for example `midi_ignore = My Lights;Drum Pads`. Empty by
-    default. Edit it while Red Wave is closed; the app keeps it when it saves.
-- **Helper window ("Red Wave - library"):** a second, resizable window
+    default. Edit it while Redwave is closed; the app keeps it when it saves.
+- **Helper window ("Redwave - library"):** a second, resizable window
   that opens beside the deck window. It lists the songs of the browser's
   folder or of a crate, so you can pick tracks without opening BROWSE; it
   shares the selection with BROWSE. **F2** (or the HELPER_TOGGLE MIDI
@@ -409,17 +536,19 @@ and survive re-analysis. Edited tracks show **GRID** in the browser.
   helper if it was hidden; **Ctrl+F** in the deck window jumps to the
   helper's song list, ready to type a search. The pin in its corner keeps it on top. Its place,
   size, on / off and pin are remembered.
-  - Columns: a green dot for tracks that went ON AIR this session (their
-    title is dimmed), **A** / **B** for tracks on a deck, artist, title,
-    BPM ("..." while being analysed), key, length. A narrow window drops
-    key, then length, then BPM.
+  - Columns: artist, title, BPM ("..." while being analysed), key, length,
+    and with a ratings file
+    (see "Song ratings") the stars and the vote count. A narrow window drops
+    the stars first, then key, then length, then BPM. Songs that were on air
+    for 15 s this session show greyed. There is no deck A / B column.
   - Mouse: wheel scrolls, click selects, double-click opens a folder or
-    the up row, and the small **A** / **B** buttons on the selected row
-    load it (a playing deck is never replaced). **Ctrl**-click marks more
-    tracks, **Shift**-click marks a range.
+    the up row. **Ctrl**-click marks more tracks, **Shift**-click marks a
+    range. Loading is done from the controller: LOAD_A / LOAD_B load the
+    selected track (a playing deck is never replaced).
   - **Sorting:** click a column title (ARTIST, TITLE, BPM, KEY, TIME): once
     A-Z / low-high, again Z-A / high-low, a third time back to the folder's
-    own order. An arrow shows the sorted column. Folders stay on top, tracks
+    own order. RATING starts with the best (stars, then votes), then the
+    other way round. An arrow shows the sorted column. Folders stay on top, tracks
     still being analysed (or without a value) go last, ties go by artist and
     title. KEY follows the Camelot wheel (1A, 1B, 2A ... 12B; Open Key and
     keys like Am or F#m are placed on it too). The browse knob, Up / Down
@@ -472,7 +601,7 @@ and survive re-analysis. Edited tracks show **GRID** in the browser.
 ## Send stream feeds (loopMIDI) (Settings, Windows)
 Stream overlays and lights that read loopMIDI (a BPM display, sampler
 triggers, a HUD of the knobs, a light show) can listen to four loopMIDI
-ports. With this setting ON, Red Wave sends deck state to them, compatible
+ports. With this setting ON, Redwave sends deck state to them, compatible
 with the Mixxx controller scripts that send the same messages, so those tools
 work with either app. It is **OFF at every
 start and never saved**: turn it on each session, on purpose. Only one app
@@ -481,24 +610,24 @@ repeat).
 
 - The four ports must exist in loopMIDI with these names (a name that
   contains them also works): `RedWave BPM`, `RedWave Samplers`,
-  `RedWave HUD`, `RedWave Lights`. Red Wave only ever *sends* to them; it
+  `RedWave HUD`, `RedWave Lights`. Redwave only ever *sends* to them; it
   never listens to them and never offers them as a controller.
 - Port names can be changed in settings.conf (feed_port_bpm,
   feed_port_samplers, feed_port_hud, feed_port_lights), for example
-  `feed_port_bpm = My BPM Port`. No menu: edit the file while Red Wave is
+  `feed_port_bpm = My BPM Port`. No menu: edit the file while Redwave is
   closed (a change applies at the next start); an empty value means the
   default name. Whatever the names, those four ports are never used as the
   controller and never get lights.
 - Give the four ports names that do not contain one another (not `RedWave`
   next to `RedWave Samplers`): a port whose name contains a feed name counts
-  as that feed port. Red Wave never opens a port named exactly as another
+  as that feed port. Redwave never opens a port named exactly as another
   feed for the wrong feed, but distinct names keep it simple.
 - A name shorter than 4 characters, or the name of a known controller (such
   as `FLX4`), is ignored with a note in the log, and the default name is used.
   A feed never sends to a known controller, and a controller is never refused
   because of a feed name.
 - A port that is missing is named once in a toast ("Feed port X not
-  found"); Red Wave keeps trying every 5 s quietly and starts sending as soon
+  found"); Redwave keeps trying every 5 s quietly and starts sending as soon
   as it appears. Nothing else is affected.
 - Turning it OFF (or quitting) first sends "nothing on air": BPM 0, deck 0,
   and both decks stopped on the HUD.
@@ -529,7 +658,7 @@ answer at once.) All text is drawn in one GPU batch, and the key
 lock search runs on NEON (about half the audio CPU of 0.2).
 
 ## If something is wrong
-Found a bug? Please open an issue on the Red Wave GitHub repo. Say what you
+Found a bug? Please open an issue on the Redwave GitHub repo. Say what you
 were doing and, if you can, attach the `log.txt` from this folder. Thank you!
 
 `log.txt` next to this file has everything: audio driver and rate, pad

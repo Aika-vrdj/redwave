@@ -1,4 +1,4 @@
-/* Red Wave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
+/* Redwave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
 /* Controller lights (MIDI output), main thread only.
  *
  * Generic part: every button action learned on a NOTE gets its state sent back
@@ -108,7 +108,7 @@ static void cache_reset(void) {
 /* 0..127, or -1: no light (momentary actions, knobs, ...) */
 static int deck_play_led(const Deck *d, double now) {
     if (!d->track) return 0;
-    if (d->brake || d->play_wait) return BLINK(now, 0.5);   /* braking, or quantized start armed */
+    if (d->brake) return BLINK(now, 0.5);               /* braking */
     return d->playing ? 0x7F : 0;
 }
 static int deck_cue_led(const Deck *d, double now) {
@@ -139,6 +139,9 @@ static int led_value(int a, double now) {
     case ACT_LOAD_A: case ACT_LOAD_B: on = d->track != NULL; break;
     case ACT_QUANTIZE: on = g_eng.quantize; break;
     case ACT_SMP_STOP_ALL: on = sampler_playing_mask() != 0; break;
+    /* Beat FX ON / OFF and RELEASE FX (SHIFT note): lit while the effect is on, as the Mixxx
+     * DDJ-FLX4 script's toggleFxLight (solid). The second notes (0x95) get no light: the script never sent there */
+    case ACT_BFX_ON: case ACT_BFX_RELEASE: on = g_eng.bfx_on; break;
     default:
         if (a >= ACT_A_HOTCUE_1 && a <= ACT_A_HOTCUE_8) { int i = a - ACT_A_HOTCUE_1; on = d->track && d->track->hotcue[i] >= 0; break; }
         if (a >= ACT_B_HOTCUE_1 && a <= ACT_B_HOTCUE_8) { int i = a - ACT_B_HOTCUE_1; on = d->track && d->track->hotcue[i] >= 0; break; }

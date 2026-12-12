@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Settings: opened from the browser with R2, saved to $OD2_DATA/settings.conf. */
 #include "od2.h"
 #include "plat.h"
@@ -22,13 +22,14 @@ static const int RANGE_V[] = { 6, 10, 16, 100 };
 static const int ZOOM_V[]  = { 2, 3, 4, 6, 8, 12, 16 };
 static const int BRAKE_V[] = { 0, 250, 500, 1000, 2000 };
 #define N(a) ((int)(sizeof a / sizeof a[0]))
+#define SMPVOL_MAX 150                           /* Settings row: 0..150 %, 5 % steps; the SMP_GAIN knob reaches 200 */
+static int g_dirty;                              /* changed outside the Settings page (SMP_GAIN knob): save at quit */
 
 static const char *NAMES[NSETTINGS] = {
     "Skin", "Frame rate", "HPF lock frequency", "Master headroom", "Key lock on new decks",
     "Pitch range", "Quantize", "Show DSP / FPS", "Default waveform zoom", "Crossfader curve",
-    "Deck A stick UP", "Deck A stick DOWN", "Deck B stick UP", "Deck B stick DOWN",
     "Play button quantization", "Vinyl brake on stop", "Controller lights", "BPM range (track analysis)", "Key notation",
-    "Send stream feeds (loopMIDI)", "Button & MIDI mapping",
+    "Send stream feeds (loopMIDI)", "Sampler volume", "Effects", "Button & MIDI mapping",
     "Audio routing & headphone cue", "Credits",
 };
 const char *settings_name(int i) { return i >= 0 && i < NSETTINGS ? NAMES[i] : ""; }
@@ -45,8 +46,7 @@ void settings_value(int i, char *b, size_t n) {
     case 7: snprintf(b, n, "%s", g_set.show_stats ? "ON" : "OFF"); break;
     case 8: snprintf(b, n, "%d s", g_set.zoom_default); break;
     case 9: snprintf(b, n, "%s", XCURVE_NAMES[g_set.xcurve]); break;
-    case 10: case 11: case 12: case 13: snprintf(b, n, "%s", FX_NAMES[g_set.fx[(i - 10) / 2][(i - 10) % 2]]); break;
-    case 14: snprintf(b, n, "%s", g_set.play_quant ? "QUANTIZED (with SYNC)" : "NOT QUANTIZED"); break;
+    case SET_PLAYQ: snprintf(b, n, "%s", g_set.play_quant ? "ON (lines up with the playing deck)" : "OFF"); break;
     case SET_BRAKE: if (g_set.brake_ms) snprintf(b, n, "%d ms", g_set.brake_ms); else snprintf(b, n, "OFF (instant stop)"); break;
     case SET_LEDS: snprintf(b, n, "%s", g_set.midi_leds ? "ON" : "OFF"); break;
     case SET_BPM_RANGE:
@@ -55,7 +55,8 @@ void settings_value(int i, char *b, size_t n) {
         break;
     case SET_KEYNOTE: snprintf(b, n, "%s", KEYN_NAMES[g_set.key_notation]); break;
     case SET_FEEDS: snprintf(b, n, "%s", g_set.feeds ? "ON (BPM, samplers, HUD, lights)" : "OFF"); break;
-    case SET_MAPPING: case SET_AUDIO: case SET_CREDITS: snprintf(b, n, "OPEN"); break;
+    case SET_SMPVOL: if (g_set.smp_volume > 0) snprintf(b, n, "%d %%", g_set.smp_volume); else snprintf(b, n, "OFF"); break;
+    case SET_EFFECTS: case SET_MAPPING: case SET_AUDIO: case SET_CREDITS: snprintf(b, n, "OPEN"); break;
     default: b[0] = 0;
     }
 }
@@ -76,7 +77,10 @@ static void apply(int which) {
     g_eng.xcurve = g_set.xcurve;
     for (int k = 0; k < 2; k++) for (int s = 0; s < 2; s++) g_eng.fx_type[k][s] = g_set.fx[k][s];
     g_eng.play_quant = g_set.play_quant;
+    g_eng.bfx_tails = g_set.bfx_tails;
+    if (which < 0) { bfx_set_type(g_set.bfx_effect); bfx_set_beat(g_set.bfx_beat); }   /* at start: the Beat FX start values */
     g_eng.brake_ms = g_set.brake_ms;
+    g_smp_gain = g_set.smp_volume / 100.f;        /* the sampler ramps to it, no click */
     midiout_enable(g_set.midi_leds);
     feeds_enable(g_set.feeds, now_seconds());     /* off by default: Mixxx stays the main DJ app */
     atomic_store(&g_bpm_lo, g_set.bpm_range ? 50 + 10 * g_set.bpm_range : 0);
@@ -104,19 +108,34 @@ void settings_change(int i, int dir) {
     case 7: g_set.show_stats = !g_set.show_stats; break;
     case 8: g_set.zoom_default = step(ZOOM_V, N(ZOOM_V), g_set.zoom_default, dir); break;
     case 9: g_set.xcurve = (g_set.xcurve + dir + NXCURVES) % NXCURVES; break;
-    case 10: case 11: case 12: case 13: { int *v = &g_set.fx[(i - 10) / 2][(i - 10) % 2]; *v = (*v + dir + NFX) % NFX; break; }
-    case 14: g_set.play_quant = !g_set.play_quant; break;
+    case SET_PLAYQ: g_set.play_quant = !g_set.play_quant; break;
     case SET_BRAKE: g_set.brake_ms = step(BRAKE_V, N(BRAKE_V), g_set.brake_ms, dir); break;
     case SET_LEDS: g_set.midi_leds = !g_set.midi_leds; break;
     case SET_BPM_RANGE: g_set.bpm_range = (g_set.bpm_range + dir + NBPMRANGES) % NBPMRANGES; g_ui.reanalyse = 1; break;
     case SET_KEYNOTE: g_set.key_notation = (g_set.key_notation + dir + NKEYNOTES) % NKEYNOTES; break;
     case SET_FEEDS: g_set.feeds = !g_set.feeds; break;
-    case SET_MAPPING: case SET_AUDIO: case SET_CREDITS:
-        g_ui.sub = i == SET_MAPPING ? 1 : i == SET_AUDIO ? 2 : 3;
+    case SET_SMPVOL: {                            /* next 5 % step; above 150 (the knob) left goes to 150 */
+        int c = g_set.smp_volume;
+        if (dir > 0 && c >= SMPVOL_MAX) return;
+        int v = dir > 0 ? (c / 5 + 1) * 5 : ((c + 4) / 5 - 1) * 5;
+        g_set.smp_volume = v < 0 ? 0 : v > SMPVOL_MAX ? SMPVOL_MAX : v;
+        g_smp_gain = g_set.smp_volume / 100.f;
+        g_dirty = 1;                              /* saved at quit even if Settings is still open */
+        return;
+    }
+    case SET_EFFECTS: case SET_MAPPING: case SET_AUDIO: case SET_CREDITS:
+        g_ui.sub = i == SET_MAPPING ? 1 : i == SET_AUDIO ? 2 : i == SET_CREDITS ? 3 : 4;
         g_ui.sub_sel = 0; g_ui.sub_scroll = 0; g_ui.map_confirm = 0; return;
     }
     apply(i);
 }
+
+void settings_smp_knob(float x) {
+    g_smp_gain = x * 2.f;                         /* 0..2, centre = unity */
+    g_set.smp_volume = (int)lroundf(x * 200.f);
+    g_dirty = 1;
+}
+int settings_take_dirty(void) { int d = g_dirty; g_dirty = 0; return d; }
 
 /* settings.conf feed_port_* keys, in PLAT_FEEDS slot order (bpm, samplers, hud, lights) */
 static const char *FEED_KEY[4] = { "feed_port_bpm", "feed_port_samplers", "feed_port_hud", "feed_port_lights" };
@@ -131,7 +150,7 @@ static int conf_str(const char *line, const char *key, char *dst, size_t n) {
     while (*p == ' ' || *p == '\t') p++;
     size_t l = strlen(p);
     while (l > 0 && (p[l - 1] == ' ' || p[l - 1] == '\t')) l--;
-    char tmp[400];
+    char tmp[1100];
     if (l >= sizeof tmp) l = sizeof tmp - 1;
     memcpy(tmp, p, l); tmp[l] = 0;
     str_copy(dst, n, tmp);                            /* bounded (63 bytes), never cuts a UTF-8 character */
@@ -142,9 +161,11 @@ void settings_load(const char *data_dir) {
     snprintf(g_path, sizeof g_path, "%s/settings.conf", data_dir);
     const char *e = getenv("OD2_FPS");
     if (e && *e) g_set.fps = atoi(e) >= 45 ? 60 : 30;
+    g_set.bfx_effect = FX_ECHO; g_set.bfx_beat = 1; g_set.bfx_tails = 1;   /* Beat FX: ECHO 1/2, tails on */
+    g_set.smp_volume = 100;                           /* sampler volume: unity */
     FILE *f = fopen(g_path, "r");
     if (f) {
-        char line[400];
+        char line[1200];
         while (fgets(line, sizeof line, f)) {
             char k[64]; int v;
             line[strcspn(line, "\r\n")] = 0;
@@ -152,11 +173,12 @@ void settings_load(const char *data_dir) {
             if (!strncmp(line, "cue_dev = ", 10)) { snprintf(g_set.cue_dev, sizeof g_set.cue_dev, "%s", line + 10); continue; }
             { int hit = 0; for (int p = 0; p < 4 && !hit; p++) hit = conf_str(line, FEED_KEY[p], g_set.feed_port[p], sizeof g_set.feed_port[p]);
               if (hit) continue; }
+            if (conf_str(line, "ratings_file", g_set.ratings_file, sizeof g_set.ratings_file)) continue;
             if (!strncmp(line, "midi_ignore = ", 14)) { str_copy(g_set.midi_ignore, sizeof g_set.midi_ignore, line + 14); continue; }
             if (!strncmp(line, "helper_source = ", 16)) { str_copy(g_set.helper_source, sizeof g_set.helper_source, line + 16); continue; }
             if (!strncmp(line, "helper_sort = ", 14)) {
-                static const char *SK[] = { "none", "artist", "title", "bpm", "key", "length" };
-                for (int i = 0; i < 6; i++) if (!strcmp(line + 14, SK[i])) g_set.helper_sort = i;
+                static const char *SK[] = { "none", "artist", "title", "bpm", "key", "length", "rating" };
+                for (int i = 0; i < 7; i++) if (!strcmp(line + 14, SK[i])) g_set.helper_sort = i;
                 continue;
             }
             if (!strncmp(line, "key_notation = ", 15)) {   /* camelot (default) / musical / openkey */
@@ -177,6 +199,10 @@ void settings_load(const char *data_dir) {
             else if (!strncmp(k, "fx_", 3) && strlen(k) == 5 && (k[3] == 'a' || k[3] == 'b') && (k[4] == 'u' || k[4] == 'd'))
                 g_set.fx[k[3] == 'b'][k[4] == 'd'] = v < 0 || v >= NFX ? 0 : v;
             else if (!strcmp(k, "play_quant")) g_set.play_quant = !!v;
+            else if (!strcmp(k, "bfx_effect")) g_set.bfx_effect = bfx_index(v) >= 0 ? v : FX_ECHO;
+            else if (!strcmp(k, "bfx_beat")) g_set.bfx_beat = v >= 0 && v < NBFX_BEATS ? v : 1;
+            else if (!strcmp(k, "bfx_tails")) g_set.bfx_tails = v != 0;
+            else if (!strcmp(k, "smp_volume")) g_set.smp_volume = v < 0 ? 0 : v > 200 ? 200 : v;
             else if (!strcmp(k, "bpm_range")) g_set.bpm_range = v >= 0 && v < NBPMRANGES ? v : 0;
             else if (!strcmp(k, "out_mode")) g_set.out_mode = v < 0 || v >= NOUTMODES ? 0 : v;
             else if (!strcmp(k, "master_mono")) g_set.master_mono = !!v;
@@ -203,6 +229,7 @@ void settings_load(const char *data_dir) {
         od2_log("settings: loaded %s", g_path);
     }
     plat_midi_set_ignore(g_set.midi_ignore);
+    ratings_set_file(g_set.ratings_file);             /* read by ratings_poll() on the main thread */
     {                                                 /* before the first MIDI poll: the feed ports are refused as input / lights */
         const char *fp[PLAT_FEEDS];
         for (int p = 0; p < PLAT_FEEDS; p++) fp[p] = g_set.feed_port[p];
@@ -225,8 +252,12 @@ void settings_save(void) {
     fprintf(f, "fx_au = %d\nfx_ad = %d\nfx_bu = %d\nfx_bd = %d\n", g_set.fx[0][0], g_set.fx[0][1], g_set.fx[1][0], g_set.fx[1][1]);
     fprintf(f, "# fx: 0 off 1 low-pass 2 high-pass 3 echo 4 reverb 5 roll 6 gate 7 crush 8 flanger 9 noise\n");
     fprintf(f, "play_quant = %d\n", g_set.play_quant);
+    fprintf(f, "# Beat FX at start: bfx_effect as fx above (3-9), bfx_beat 0 1/4 1 1/2 2 3/4 3 1 4 2 5 4; bfx_tails: echo / reverb ring out\n");
+    fprintf(f, "bfx_effect = %d\nbfx_beat = %d\nbfx_tails = %d\n", g_set.bfx_effect, g_set.bfx_beat, g_set.bfx_tails);
     fprintf(f, "bpm_range = %d\n", g_set.bpm_range);
     fprintf(f, "brake_ms = %d\n", g_set.brake_ms);
+    fprintf(f, "# smp_volume: sampler volume in percent, 0 = off, 100 = unity (Settings 0-150, the SMP_GAIN knob up to 200)\n");
+    fprintf(f, "smp_volume = %d\n", g_set.smp_volume);
     fprintf(f, "midi_leds = %d\n", g_set.midi_leds);
     fprintf(f, "key_notation = %s\n", KN_CONF[g_set.key_notation >= 0 && g_set.key_notation < NKEYNOTES ? g_set.key_notation : 0]);
     fprintf(f, "out_mode = %d\nmaster_mono = %d\ncue_mix = %d\ncue_level = %d\nhp_auto_master = %d\n", g_set.out_mode, g_set.master_mono, g_set.cue_mix, g_set.cue_level, g_set.hp_auto);
@@ -234,6 +265,9 @@ void settings_save(void) {
     fprintf(f, "# midi_ignore: MIDI ports never picked as the controller and never sent lights,\n"
                "# parts of their names separated by ; (max 16, any case), e.g. midi_ignore = My Lights;Drum Pads\n");
     fprintf(f, "midi_ignore = %s\n", g_set.midi_ignore);
+    fprintf(f, "# ratings_file: song ratings JSON written by another program (stars in the library; see CONTROLS.md),\n"
+               "# read-only, checked every 5 s; empty = off\n");
+    fprintf(f, "ratings_file = %s\n", g_set.ratings_file);
     fprintf(f, "# feed_port_*: loopMIDI port names of the stream feeds (Settings > Send stream feeds); a port whose name\n"
                "# contains one (any case) counts. Never used as the controller or for lights. Empty = default. Restart to apply.\n");
     for (int p = 0; p < 4; p++) fprintf(f, "%s = %s\n", FEED_KEY[p], plat_midi_feed_name(p));
@@ -243,8 +277,8 @@ void settings_save(void) {
     if (g_set.win_w > 0 && g_set.win_h > 0)       /* desktop deck window, as it was last (not fullscreen) */
         fprintf(f, "win_x = %d\nwin_y = %d\nwin_w = %d\nwin_h = %d\n", g_set.win_x, g_set.win_y, g_set.win_w, g_set.win_h);
     {                                             /* its song list: folders or a crate, sort, crate sidebar */
-        static const char *SK[] = { "none", "artist", "title", "bpm", "key", "length" };
-        int sk = g_set.helper_sort >= 0 && g_set.helper_sort < 6 ? g_set.helper_sort : 0;
+        static const char *SK[] = { "none", "artist", "title", "bpm", "key", "length", "rating" };
+        int sk = g_set.helper_sort >= 0 && g_set.helper_sort < 7 ? g_set.helper_sort : 0;
         fprintf(f, "helper_source = %s\nhelper_sort = %s\nhelper_sort_desc = %d\nhelper_sidebar = %d\nhelper_sidebar_w = %d\n",
                 g_set.helper_source[0] ? g_set.helper_source : "folders", SK[sk], g_set.helper_sort_desc, g_set.helper_sidebar, g_set.helper_sidebar_w);
     }
@@ -307,5 +341,45 @@ void audio_row_change(int i, int dir) {
     case 6: g_set.cue_level += dir * 5; if (g_set.cue_level < 0) g_set.cue_level = 0; if (g_set.cue_level > 100) g_set.cue_level = 100; g_eng.cue_level = g_set.cue_level / 100.f; break;
     case 7: g_set.master_mono = !g_set.master_mono; g_eng.master_mono = g_set.master_mono; break;
     case 8: g_set.hp_auto = !g_set.hp_auto; g_eng.hp_auto = g_set.hp_auto; break;
+    }
+}
+
+/* ---- effects submenu --------------------------------------------------------------
+ * The two effects of each deck's filter knob (CFX) / stick (rows 0-3, as fx_au / fx_ad /
+ * fx_bu / fx_bd), and the Beat FX unit: start effect, start beat, echo / reverb tails.
+ * Desktop: the knob's RIGHT is the stick's UP (fx[k][0]). */
+const char *effects_row_name(int i) {
+    static const char *DESK[4] = { "Deck A filter knob RIGHT", "Deck A filter knob LEFT", "Deck B filter knob RIGHT", "Deck B filter knob LEFT" };
+    static const char *HAND[4] = { "Deck A stick UP", "Deck A stick DOWN", "Deck B stick UP", "Deck B stick DOWN" };
+    static const char *BFX[3] = { "Beat FX start effect", "Beat FX start beat", "Echo/reverb tails" };
+    if (i >= 0 && i < 4) return plat_desktop() ? DESK[i] : HAND[i];
+    return i >= 4 && i < NEFFECTS ? BFX[i - 4] : "";
+}
+
+void effects_row_value(int i, char *b, size_t n) {
+    switch (i) {
+    case 0: case 1: case 2: case 3: snprintf(b, n, "%s", FX_NAMES[g_set.fx[i / 2][i % 2]]); break;
+    case 4: snprintf(b, n, "%s", FX_NAMES[g_set.bfx_effect]); break;
+    case 5: snprintf(b, n, "%s BEAT", BFX_BEAT_NAMES[g_set.bfx_beat]); break;
+    case 6: snprintf(b, n, "%s", g_set.bfx_tails ? "ON" : "OFF (stop at once)"); break;
+    default: b[0] = 0;
+    }
+}
+
+void effects_row_change(int i, int dir) {
+    switch (i) {
+    case 0: case 1: case 2: case 3: {
+        int *v = &g_set.fx[i / 2][i % 2]; *v = (*v + dir + NFX) % NFX;
+        g_eng.fx_type[i / 2][i % 2] = *v;
+        break;
+    }
+    case 4: {                                         /* also the effect now, so it can be heard */
+        int k = bfx_index(g_set.bfx_effect); if (k < 0) k = 0;
+        g_set.bfx_effect = BFX_TYPES[((k + dir) % NBFX + NBFX) % NBFX];
+        bfx_set_type(g_set.bfx_effect);
+        break;
+    }
+    case 5: g_set.bfx_beat = ((g_set.bfx_beat + dir) % NBFX_BEATS + NBFX_BEATS) % NBFX_BEATS; bfx_set_beat(g_set.bfx_beat); break;
+    case 6: g_set.bfx_tails = !g_set.bfx_tails; g_eng.bfx_tails = g_set.bfx_tails; break;
     }
 }

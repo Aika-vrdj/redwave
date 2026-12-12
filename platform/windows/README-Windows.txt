@@ -1,6 +1,6 @@
-Red Wave 1.0.1 (a modified decks4all 1.0) -- Windows (64-bit, Windows 10 or 11)
+Redwave 1.1.0 (a modified decks4all 1.0) -- Windows (64-bit, Windows 10 or 11)
 by Kim Schultz  ·  @kimschultz.jpg  ·  kimschultz.com.br
-Modified for Red Wave by Aika, 2026. Not affiliated with or endorsed by the
+Modified for Redwave by Aika, 2026. Not affiliated with or endorsed by the
 original author.
 
 RUN
@@ -24,7 +24,7 @@ CONTROLS
   Full list: CONTROLS.md
 
 BUGS & IDEAS
-  Found a bug, or have an idea? Please open an issue on the Red Wave GitHub
+  Found a bug, or have an idea? Please open an issue on the Redwave GitHub
   repo, with what you were doing and the log.txt from the folder below.
   Thank you!
 
@@ -33,6 +33,6 @@ FILES
   %APPDATA%\decks4all\  (the decks4all name is kept for compatibility)
 
 LICENSE
-  Red Wave is free software under the GNU GPL, version 3 or later (see LICENSE).
-  The complete source code is on the Red Wave GitHub repository, in the
+  Redwave is free software under the GNU GPL, version 3 or later (see LICENSE).
+  The complete source code is on the Redwave GitHub repository, in the
   Releases page next to this download.

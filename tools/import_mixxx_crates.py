@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Red Wave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later
+# Redwave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later
 """Import Mixxx crates and playlists as decks4all crates (one-time tool).
 
 Reads the Mixxx library database READ-ONLY (sqlite URI, mode=ro) and writes one

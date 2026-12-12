@@ -1,9 +1,9 @@
-# Red Wave: what changed and why
+# Redwave: what changed and why
 
-Red Wave is modified by Aika (2026), based on decks4all by Kim Schultz.
+Redwave is modified by Aika (2026), based on decks4all by Kim Schultz.
 
 [decks4all](https://github.com/kimschultzdev/decks4all) is a lean two-deck
-player; Red Wave bends it towards one job: DJing live on stream with a
+player; Redwave bends it towards one job: DJing live on stream with a
 controller (made with the Pioneer DJ DDJ-FLX4 in mind). It keeps the same
 licence (GPL-3.0-or-later). Changed source files carry a line saying so under
 Kim's copyright header; new files carry their own header. Each change below
@@ -13,6 +13,77 @@ controller.
 For the details, see `docs/ARCHITECTURE.md` (how it works) and
 `port/decks4all/CONTROLS.md` (how to use it).
 
+## Redwave 1.1.0 (2026-12-12)
+
+The app is now called **Redwave** (one word) wherever you read its name:
+window titles, the settings header, credits, the Windows file info, the
+skin (REDWAVE) and the docs. `redwave.exe`, the data folder, settings keys
+and the `RedWave ...` feed port names stay the same, so nothing needs to be
+set up again.
+
+### Mixing
+- **Beat FX unit** for the DDJ-FLX4's BEAT FX section (or any controller):
+  ECHO, REVERB, ROLL, GATE, CRUSH, FLANGER and NOISE on deck A, B or both,
+  locked to each deck's beat grid, with beat select, level / depth, ON / OFF,
+  echo / reverb tails and RELEASE FX. Settings > Effects holds the filter knob
+  effects, the Beat FX start effect and beat, and the tails switch.
+- **Quantized PLAY lines up at once:** with Play button quantization ON, PLAY
+  starts immediately and moves the deck by at most half a beat onto the
+  playing deck's beats, with or without SYNC (it used to wait for the next
+  beat, SYNC only).
+- **Key lock stays on the beat:** a key-locked deck played about 8.7 ms late
+  against one without key lock; now they line up, SYNC follows what you hear,
+  and switching key lock on / off while playing no longer clicks.
+- **Sampler volume** in Settings (OFF, 5-150 %, default 100 %).
+
+### Library
+- **Song names database** (`songs.tsv`): clean artist / title names without
+  touching the files, made once from the Mixxx library with
+  `tools/import_mixxx_songs.py` (read-only on Mixxx's database).
+- **Rating stars:** an optional `ratings_file` (JSON written by another
+  program, for example a chat vote) shows 0-5 stars in BROWSE and in a
+  sortable RATING column of the library window, updated within seconds.
+- **No deck A / B column:** BROWSE and the library window no longer show the
+  A / B deck markers, and the library window's small A / B load buttons are
+  gone; load with the controller's LOAD buttons (or Y / B in BROWSE). The
+  names get the room.
+- **Played songs are greyed:** a song that was on air for 15 s this session
+  shows its name (and BPM) greyed, in BROWSE and the library window, instead
+  of the old green dot.
+
+### Controller
+- **Jog release coast:** letting go of a platter flicked at 4x or more keeps it
+  spinning and eases back to play speed, as on the Mixxx FLX4 script; on a
+  paused deck a flick spins down and stays paused. The platter's own
+  free-spinning ticks after a release are ignored (no more sudden search
+  jump).
+- **Beat FX defaults** for the FLX4 are added to an existing `mapping.conf`
+  wherever their notes are still free.
+
+### Stream feeds
+- `nowplaying.json` and `history.jsonl` use the `songs.tsv` names, so overlays
+  and announcements show the clean names.
+- The loopMIDI feed messages and port settings are unchanged since 1.0.1.
+
+### Fixes
+- A paused deck turned past a loop's end no longer swirls round the loop at
+  8x forever; a platter left alone ends platter mode after 5 s.
+- BRAKE during a jog coast brakes from the coast's speed; SYNC ignores a
+  leader that is being scratched or coasting.
+- A paused platter coming to rest fades out instead of cutting.
+- Key lock on / off while the tempo is moved no longer clicks.
+- Beat FX never claims the FLX4's LOAD B note.
+- A crate entry without an artist keeps the file's tag artist.
+
+### For developers
+- Test builds (`-DRW_TEST_BUILD`) say "Redwave TEST" in their titles, keep
+  their own data folder (`redwave-test`) and log jog release / coast details.
+
+## Redwave 1.0.1 (2026-12-11)
+
+The first public release. The sections below explain each feature, what it
+does and why; the ones marked (1.1.0) came with 1.1.0.
+
 ## Names and files
 
 - **What:** on Windows the program is `redwave.exe`, packaged as
@@ -21,8 +92,8 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
   `~/Library/Application Support/decks4all`), kept for compatibility. The
   `OD2_*` environment variables, the source file names and the Linux, macOS
   and PortMaster packages keep their decks4all names. Window titles
-  ("Red Wave" and "Red Wave - library"), the settings header, the credits
-  page, the Windows file info and the Windows icon say Red Wave.
+  ("Redwave" and "Redwave - library"), the settings header, the credits
+  page, the Windows file info and the Windows icon say Redwave.
 - **Why:** a clear name for the modified app, while settings, mappings,
   crates, keys and the analysis cache from decks4all carry over.
 
@@ -43,6 +114,8 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
   while it plays.
 - **Why:** drops, jingles and voice samples during a show, without another
   app.
+- **Sampler volume** (1.1.0) in Settings (OFF, 5-150 %, default 100 %, key
+  `smp_volume`), because the pads were too loud next to the decks.
 
 ## TRIM per deck
 
@@ -75,10 +148,12 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
 
 ## Library helper window
 
-- **What:** a second, resizable window ("Red Wave - library") with the song
-  list always in view, a sample pads view, type-to-search, A / B load
-  buttons, a browse knob and LOAD buttons from the controller, and F3 /
-  Ctrl+F (or WINDOW_SWITCH) to move between the windows.
+- **What:** a second, resizable window ("Redwave - library") with the song
+  list always in view, a sample pads view, type-to-search, the browse knob
+  and LOAD buttons from the controller, and F3 / Ctrl+F (or WINDOW_SWITCH) to
+  move between the windows. Since 1.1.0 there is no A / B column (and no
+  A / B buttons): tracks load from the controller, and songs played this
+  session show greyed.
 - **Why:** picking the next track without covering the decks, straight from
   the controller.
 
@@ -117,10 +192,49 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
   with `tools/import_mixxx_crates.py` (it only reads Mixxx's database).
 - **Why:** crate prep done in Mixxx comes along instead of being redone.
 
+## Song names database (1.1.0)
+
+- **What:** `songs.tsv` in the data folder gives tracks clean artist / title
+  names without touching the files; it wins over crate `#EXTINF` names, tags
+  and file names in BROWSE, the library window, the decks, `nowplaying.json`
+  and `history.jsonl`. `tools/import_mixxx_songs.py` makes it from the names in
+  the Mixxx library (read-only on Mixxx's database).
+- **Why:** names cleaned up in Mixxx's library never reached the files' tags,
+  so the stream overlay and song announcements showed the old ones.
+
+## Quantized PLAY lines up at once (1.1.0)
+
+- **What:** with Settings > Play button quantization ON, PLAY on a stopped
+  deck starts it immediately, moved by at most half a beat so its beat grid
+  lines up with the playing deck, with or without SYNC. It replaces the old
+  "wait for the beat" start (silent until the next matching beat, SYNC only).
+- **Why:** a slightly late press waited almost a whole beat, and without
+  SYNC nothing lined up at all.
+
+## Key lock stays on the beat (1.1.0)
+
+- **What:** a deck with key lock on now plays where its position (and its
+  waveform, beat phase and SYNC) says it is. Before, it played about 8.7 ms
+  late against a deck without key lock, and switching key lock off while
+  the tempo was moved gave a click. Now the two line up (0.0 ms at tempo 0,
+  within about 0.6 ms with SYNC at +-6 %), and key lock on/off is click-free.
+- **Why:** mixing a key-locked track with one without key lock flammed, and
+  SYNC could not fix it because it trusted the wrong position.
+
+## Song ratings in the library (1.1.0)
+
+- **What:** an optional `ratings_file` in settings.conf points at a JSON file
+  of song ratings (artist, title, average, votes, certified) that another
+  program writes. Rated songs show 0-5 stars (half stars too) in BROWSE and
+  in a sortable RATING column of the library window; a changed file shows
+  within about 5 seconds. Off (no column) when the setting is empty.
+- **Why:** viewers rate the song on air with a chat command; the DJ sees the
+  crowd's favourites while picking the next track.
+
 ## Musical keys
 
 - **What:** a track's key comes from its tag, else from the one-time Mixxx
-  key import (`tools/import_mixxx_keys.py`), else from Red Wave's own key
+  key import (`tools/import_mixxx_keys.py`), else from Redwave's own key
   detection. It is shown in Camelot, musical or Open Key notation. KEY + / -
   shift a deck up to 12 semitones without changing its tempo, KEY RESET
   puts it back, and KEY SYNC moves a deck into the other deck's key (or its
@@ -217,6 +331,19 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
   `OD2_MIDI_DEV` names one), as light outputs and in the controller
   auto-pick, so nothing sent to them can come back in as a button press.
 
+## Jog release coast (1.1.0)
+
+- **What:** letting go of a touched platter on a playing deck at 4x or more
+  (the wheel's speed over the last 70 ms, capped at 8x, backwards too) keeps it
+  spinning and eases back to play speed. It ends close to play speed, after
+  3 s, or on PLAY, CUE, a hot cue, a jump, a load, a re-touch or the track's
+  start / end. A paused deck flicked the same way spins down and stays paused;
+  PLAY during that spin plays on from there. Untouched wheel ticks during a
+  coast and for 0.3 s after a release are the platter spinning by itself and
+  are ignored.
+- **Why:** a flick and release felt dead, and the free-spinning platter's
+  ticks were read as a fast search that jumped the track.
+
 ## Hot cue fixes
 
 - Pressing SHIFT while holding a hot cue pad no longer leaves the preview
@@ -228,12 +355,38 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
 ## Three new dark skins
 
 - **What:** Settings > Skin has three new choices:
-  - **RED WAVE:** black and red like the logo, with a crimson deck A, a
+  - **REDWAVE:** black and red like the logo, with a crimson deck A, a
     foam-white deck B and a red-to-foam waveform.
   - **MIDNIGHT:** deep ink blue.
   - **GRAPHITE:** soft neutral charcoal.
 - **Why:** dark screens are easier on the eyes during long night sets and
   look calm on stream.
+
+## Beat FX (1.1.0)
+
+- **What:** one Beat FX unit, as on Pioneer gear, for deck A, deck B or both
+  (each deck on its own BPM and beat grid): ECHO, REVERB, ROLL, GATE, CRUSH,
+  FLANGER and NOISE, reusing the stick FX engine. FX SELECT (SHIFT: previous),
+  BEAT left / right (1/4 .. 4 beats), LEVEL / DEPTH as wet / dry, ON / OFF with
+  a 12 ms fade, echo and reverb tails after OFF, RELEASE FX (SHIFT + ON / OFF:
+  off with no tail) and the channel switch. It sits after the channel fader,
+  so echo outs work. The DDJ-FLX4's BEAT FX section is in the default mapping
+  (and offered once to older mapping files where its notes are free), the ON /
+  OFF button lights up, and the deck screen shows a small Beat FX line under
+  the crossfader. New actions BFX_* in the mapping menu.
+- **Why:** the FLX4's Beat FX section did nothing in Redwave; echo outs and
+  quick builds are part of a live set.
+
+## Effects page in Settings (1.1.0)
+
+- **What:** Settings > Effects holds the four stick / filter knob rows (on a
+  computer named *Deck A filter knob RIGHT / LEFT*, *Deck B filter knob RIGHT
+  / LEFT*; the stick names stay on the handheld), the Beat FX start effect and
+  beat, and *Echo/reverb tails*. The main list is four rows shorter. The
+  settings keys `fx_au` / `fx_ad` / `fx_bu` / `fx_bd` are unchanged; new keys
+  `bfx_effect`, `bfx_beat`, `bfx_tails`.
+- **Why:** on a controller those rows are the filter knobs, and the effects
+  belong together.
 
 ## How changes are made
 

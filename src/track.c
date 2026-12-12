@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Decoding, tags, the per-deck loader thread and the analysis cache. */
 #define _GNU_SOURCE
 #include "od2.h"
@@ -575,11 +575,16 @@ static int loader_main(void *p) {
     return 0;
 }
 
-Track *track_load(const char *path, int rate, const char *cache_dir) {
+Track *track_load(const char *path, int rate, const char *cache_dir) { return track_load_named(path, rate, cache_dir, NULL, NULL); }
+
+/* names: songs.tsv, then the list's names (a crate's #EXTINF; title NULL / "" = none), then the tags, then the file name */
+Track *track_load_named(const char *path, int rate, const char *cache_dir, const char *artist, const char *title) {
     snprintf(g_cache_dir, sizeof g_cache_dir, "%s", cache_dir);
     Track *t = calloc(1, sizeof *t);
     snprintf(t->path, sizeof t->path, "%s", path);
     read_tags(path, t->title, sizeof t->title, t->artist, sizeof t->artist, t->key, sizeof t->key);
+    if (title && title[0]) { str_copy(t->title, sizeof t->title, title); if (artist && artist[0]) str_copy(t->artist, sizeof t->artist, artist); }   /* no artist in the list: keep the tag's */
+    songs_apply(path, t->title, sizeof t->title, t->artist, sizeof t->artist);
     t->rate = rate;
     t->wave_gain = 2.f;
     cues_load(cache_dir, t);

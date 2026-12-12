@@ -1,9 +1,9 @@
-<!-- Kept for Red Wave: Kim Schultz's original decks4all README, unchanged except that
+<!-- Kept for Redwave: Kim Schultz's original decks4all README, unchanged except that
      relative links now point from docs/ to the same files. -->
-*This is Kim Schultz's original README for decks4all, kept as written. Red Wave
-is a modified version: see the [Red Wave README](../README.md). The contact
-details below are for decks4all itself; please report Red Wave problems on
-the Red Wave GitHub repo.*
+*This is Kim Schultz's original README for decks4all, kept as written. Redwave
+is a modified version: see the [Redwave README](../README.md). The contact
+details below are for decks4all itself; please report Redwave problems on
+the Redwave GitHub repo.*
 
 # decks4all 1.0
 

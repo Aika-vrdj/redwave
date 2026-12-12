@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* decks4all: entry point, pad input, frame loop, offline test mode. */
 #define _GNU_SOURCE
 #include "od2.h"
@@ -96,6 +96,20 @@ static float axis(int a) {
 /* ---- actions ------------------------------------------------------------- */
 
 static void browse_to(const char *dir, const char *select_path);
+/* test builds: one line per quantized PLAY (engine.c play_align_apply), for checking on hardware */
+static void pq_log_poll(void) {
+#ifdef RW_TEST_BUILD
+    static int seen[2];
+    for (int k = 0; k < 2; k++) {
+        const Deck *d = &g_eng.deck[k];
+        int s = atomic_load(&((Deck *)d)->pq_seq);
+        if (s == seen[k]) continue;
+        seen[k] = s;
+        od2_log("play quant: deck %c shift %+.1f ms (phase lead %.3f / deck %.3f) sync %d", 'A' + k, d->pq_ms, d->pq_pl, d->pq_pd, d->pq_sync);
+    }
+#endif
+}
+
 static void load_to(int k) {
     if (g_lib.n == 0) return;
     if (g_lib.e[g_ui.sel].kind != LIB_TRACK) {         /* a folder: open it */
@@ -117,7 +131,8 @@ static void load_to(int k) {
         return;
     }
     if (d->playing) { ui_toast("DECK %c is playing -- pause it to load", 'A' + k); return; }
-    Track *t = track_load(e->path, g_eng.rate, g_cache);
+    Track *t = e->named ? track_load_named(e->path, g_eng.rate, g_cache, e->artist, e->title)   /* a crate's names */
+                        : track_load(e->path, g_eng.rate, g_cache);
     deck_load(d, t);
     g_pending_cue[k] = 1;
     g_ui.browser = 0;
@@ -224,6 +239,16 @@ static void mapping_menu_press(int b) {
     }
 }
 
+static void effects_menu_press(int b) {
+    switch (b) {
+    case B_UP:    g_ui.sub_sel = (g_ui.sub_sel + NEFFECTS - 1) % NEFFECTS; break;
+    case B_DOWN:  g_ui.sub_sel = (g_ui.sub_sel + 1) % NEFFECTS; break;
+    case B_LEFT:  effects_row_change(g_ui.sub_sel, -1); break;
+    case B_RIGHT: case B_A: effects_row_change(g_ui.sub_sel, +1); break;
+    case B_B: case B_START: g_ui.sub = 0; settings_save(); break;
+    }
+}
+
 static void audio_menu_press(int b) {
     switch (b) {
     case B_UP:    g_ui.sub_sel = (g_ui.sub_sel + NAUDIO - 1) % NAUDIO; break;
@@ -253,6 +278,7 @@ static void settings_close(void) {
 static void settings_press(int b) {
     if (g_ui.sub == 1) { mapping_menu_press(b); return; }
     if (g_ui.sub == 2) { audio_menu_press(b); return; }
+    if (g_ui.sub == 4) { effects_menu_press(b); return; }
     if (g_ui.sub == 3) {                               /* credits: scroll, back */
         if (b == B_UP && g_ui.sub_scroll > 0) g_ui.sub_scroll--;
         else if (b == B_DOWN) g_ui.sub_scroll++;       /* clamped when drawn */
@@ -421,7 +447,7 @@ static void esc_press(void) {
     if (g_ui.settings) {
         if (g_ui.sub == 1 && g_ui.map_wait) { g_ui.map_wait = 0; ui_toast("Cancelled"); what = "button assignment"; }
         else if (g_ui.sub == 1 && mapping_midi_learning() > 0) { mapping_midi_learn(-1); ui_toast("MIDI learn cancelled"); what = "MIDI learn"; }
-        else if (g_ui.sub) { what = g_ui.sub == 1 ? "mapping" : g_ui.sub == 2 ? "audio routing" : "credits"; settings_press(B_B); }
+        else if (g_ui.sub) { what = g_ui.sub == 1 ? "mapping" : g_ui.sub == 2 ? "audio routing" : g_ui.sub == 4 ? "effects" : "credits"; settings_press(B_B); }
         else { settings_close(); what = "settings"; }
     }
     else if (g_ed.open) { editor_close(); what = "grid editor"; }
@@ -495,7 +521,9 @@ static void continuous(float dt) {
                     g_repeat_at[b] = now;
                     if (g_ui.sub == 3) { if (b <= B_DOWN) settings_press(b); continue; }
                     if (b <= B_DOWN && g_ui.sub == 1) map_sel_step(b == B_UP ? -1 : 1);
+                    else if (b <= B_DOWN && g_ui.sub == 4) g_ui.sub_sel = (g_ui.sub_sel + (b == B_UP ? NEFFECTS - 1 : 1)) % NEFFECTS;
                     else if (b <= B_DOWN) g_ui.sub_sel = (g_ui.sub_sel + (b == B_UP ? NAUDIO - 1 : 1)) % NAUDIO;
+                    else if (g_ui.sub == 4 && g_ui.sub_sel < 6) effects_row_change(g_ui.sub_sel, b == B_LEFT ? -1 : 1);   /* not the on / off row */
                     else if (g_ui.sub == 2 && (g_ui.sub_sel == 5 || g_ui.sub_sel == 6)) audio_row_change(g_ui.sub_sel, b == B_LEFT ? -1 : 1);
                 }
     } else if (g_ui.settings) {
@@ -731,6 +759,7 @@ static void load_settings(void) { settings_load(g_data); }
  */
 static SDL_Renderer *g_shot_r; static SDL_Surface *g_shot_s;
 static int g_spdlog;                                  /* spdlog=1: log deck speed every block around a brake */
+static int g_joglog;                                  /* joglog=1: log the platter state every block it is on, and the one after */
 static double g_test_now;                             /* test time, for the fake MIDI output */
 static int pc_try(int i, void *ctx) { return i != *(int *)ctx; }   /* portcheck: port *ctx is "busy" */
 
@@ -1024,6 +1053,41 @@ static void run_cmd(const char *c) {
     }
     else if (!strncmp(c, "learn=", 6)) { if (!strcmp(c + 6, "off")) mapping_midi_learn(-1); else if (!mapping_learn_key(c + 6)) od2_log("test: unknown action %s", c + 6); }   /* learn=off stops */
     else if (IS("mapsave")) mapping_save();
+    else if (IS("ratings")) od2_log("ratings: %d loaded, %d matched library tracks (on request)", ratings_count(), ratings_matched());
+    else if (IS("realwait")) SDL_Delay((Uint32)(v > 0 && v < 60000 ? v : 0));   /* real time passes (another program changes a file) */
+    else if (IS("rlist")) {                            /* log the stars of the first library tracks: rlist=N */
+        int shown = 0;
+        for (int i = 0; i < g_lib.n && shown < (v > 0 ? (int)v : 20); i++) {
+            const LibEntry *e = &g_lib.e[i]; Rating rt;
+            if (e->kind != LIB_TRACK) continue;
+            shown++;
+            if (ratings_find(e->artist, e->title, &rt))
+                od2_log("rlist: %s - %s: avg %.2f votes %d stars %.1f%s", e->artist, e->title, rt.avg, rt.votes, rt.halves / 2.0, rt.certified ? " certified" : "");
+            else od2_log("rlist: %s - %s: no rating", e->artist, e->title);
+        }
+    }
+    else if (IS("ratingscheck") && eq) {               /* ratingscheck=TSV: songs.tsv-style names (path, artist, title) that would show stars */
+        FILE *f = fopen(eq + 1, "rb"); char ln[4096]; int n = 0, hit = 0, rated = 0, shown = 0;
+        if (!f) od2_log("ratingscheck: cannot open %s", eq + 1);
+        else {
+            while (fgets(ln, sizeof ln, f)) {
+                ln[strcspn(ln, "\r\n")] = 0;
+                if (!ln[0] || ln[0] == '#') continue;
+                char *a = strchr(ln, '\t'), *t = a ? strchr(a + 1, '\t') : NULL;
+                if (!t) continue;
+                *a++ = 0; *t++ = 0; n++;
+                Rating rt;
+                if (ratings_find(a, t, &rt)) { hit++; if (rt.halves > 0) rated++; if (shown++ < 8) od2_log("ratingscheck: %s - %s: %.1f stars (%d votes)", a, t, rt.halves / 2.0, rt.votes); }
+            }
+            fclose(f);
+            od2_log("ratingscheck: %d of %d songs match a rating, %d with stars", hit, n, rated);
+        }
+    }
+    else if (IS("wslog")) for (int k = 0; k < 2; k++) {   /* key lock (WSOLA): reported pos vs what is heard */
+        const Deck *dd = &g_eng.deck[k]; if (!dd->track) continue;
+        od2_log("wslog: %c ws %d  pos %.1f  heard %.1f (%+.2f ms)  smoothed offset %+.2f ms", 'A' + k, dd->ws_active, dd->pos, dd->ws_heard,
+                dd->ws_active ? (dd->ws_heard - dd->pos) / dd->track->rate * 1000 : 0.0, dd->ws.off_s / dd->track->rate * 1000);
+    }
     else if (IS("np")) {                              /* log the current nowplaying.json */
         char p[1100], l[4096] = ""; snprintf(p, sizeof p, "%s/nowplaying.json", g_data);
         FILE *f = fopen(p, "r"); if (f) { if (!fgets(l, sizeof l, f)) l[0] = 0; fclose(f); }
@@ -1069,6 +1133,12 @@ static void run_cmd(const char *c) {
     else if (IS("hview")) helper_set_view((int)v);
     else if (IS("brakems")) { int ms = v < 0 ? 0 : v > 5000 ? 5000 : (int)v; g_set.brake_ms = ms; g_eng.brake_ms = ms; }
     else if (IS("spdlog")) g_spdlog = (int)v;
+    else if (IS("joglog")) g_joglog = (int)v;
+    else if (IS("jogpos")) for (int k = 0; k < 2; k++) {   /* platter state: follow / coast / speed (jog tests) */
+        const Deck *dd = &g_eng.deck[k]; if (!dd->track) continue;
+        od2_log("jogpos: %c pos %.3f frames  playing %d touch %d follow %d coast %d jspeed %.4f speed %.4f target %.3f",
+                'A' + k, dd->pos, dd->playing, dd->mj_touch, dd->mj_follow, dd->mj_coast, dd->mj_speed, dd->cur_speed, dd->mj_target);
+    }
     else if (IS("focus")) helper_focus_switch();
     else if (IS("findkey")) helper_focus_search();
     else if (IS("hsearch")) helper_search(eq ? eq + 1 : "");
@@ -1248,7 +1318,20 @@ static void run_cmd(const char *c) {
                 r == 1 ? "kept" : r == 2 ? "centred" : "none", x, y, w, h);
     }
     else if (IS("esc")) esc_press();                  /* Esc in the deck window (the key handler's call) */
-    else if (IS("sub")) g_ui.sub = (int)v;            /* settings page: 1 mapping, 2 audio routing, 3 credits */
+    else if (IS("sub")) g_ui.sub = (int)v;            /* settings page: 1 mapping, 2 audio routing, 3 credits, 4 effects */
+    else if (IS("setpress")) settings_press((int)v);   /* a pad button on the settings page (B_* number) */
+    else if (IS("bfxstate")) {                          /* Beat FX: the unit, and each deck's slot */
+        od2_log("bfxstate: %s %s beat, on %d, route %s, level %.2f, tails %d | A busy %d energy %.6f | B busy %d energy %.6f",
+                FX_NAMES[g_eng.bfx_type], BFX_BEAT_NAMES[g_eng.bfx_beat], g_eng.bfx_on,
+                bfx_route_name(g_eng.bfx_route), g_eng.bfx_level, g_eng.bfx_tails,
+                fx_beat_busy(&g_eng.deck[0].bfx), g_eng.deck[0].bfx.bx_energy, fx_beat_busy(&g_eng.deck[1].bfx), g_eng.deck[1].bfx.bx_energy);
+    }
+    else if (IS("bfxbusy")) od2_log("bfxbusy: t %.4f A %d B %d", g_test_now, fx_beat_busy(&g_eng.deck[0].bfx), fx_beat_busy(&g_eng.deck[1].bfx));
+    else if (IS("setlog")) {                            /* settings rows as shown: main list, or the effects page with setlog=4 */
+        char vb[96];
+        if ((int)v == 4) for (int i = 0; i < NEFFECTS; i++) { effects_row_value(i, vb, sizeof vb); od2_log("setlog: effects %d %-26s %s", i, effects_row_name(i), vb); }
+        else for (int i = 0; i < NSETTINGS; i++) { settings_value(i, vb, sizeof vb); od2_log("setlog: %2d %-32s %s", i, settings_name(i), vb); }
+    }
     else if (IS("uistate")) od2_log("uistate: settings %d sub %d browser %d editor %d map_wait %d learn %d", g_ui.settings, g_ui.sub, g_ui.browser, g_ed.open, g_ui.map_wait, mapping_midi_learning());
     else if (!strncmp(c, "press=", 6) || !strncmp(c, "release=", 8)) {
         const char *nm = strchr(c, '=') + 1;
@@ -1268,6 +1351,7 @@ static int run_test(void) {
     if (getenv("OD2_SKIN")) { g_set.skin = envi("OD2_SKIN", 0); ui_apply_skin(g_set.skin); }
     mapping_load(g_data);
     keys_import_load(g_data);                         /* before the library worker looks keys up */
+    songs_load(g_data);                               /* songs.tsv names: before the library and the decks name a track */
     library_open(g_music, g_cache, g_eng.rate);
     crates_init(g_data);
     restore_source();
@@ -1316,11 +1400,13 @@ static int run_test(void) {
         helper_poll(t);
         editor_poll();
         mapping_midi_poll();
+        bfx_tick(t);
         g_test_now = t;
         midiout_frame(t);
         feeds_frame(t);                               /* stream feeds (feedfake in tests) */
         static int was_playing[2];
         engine_render(buf, 512);
+        jogdiag_poll(t + 512.0 / g_eng.rate);         /* jog diagnostics (test builds): release / coast lines */
         for (int k = 0; k < 2 && g_spdlog; k++) {   /* spdlog: every block of a brake, and the one after */
             static int was_brake[2];
             const Deck *d = &g_eng.deck[k];
@@ -1328,6 +1414,15 @@ static int run_test(void) {
                 od2_log("spd: t %.4f %c speed %.4f playing %d brake %d pos %.4f s", t + 512.0 / g_eng.rate, 'A' + k,
                         d->cur_speed, d->playing, d->brake, d->track ? d->pos / d->track->rate : 0.0);
             was_brake[k] = d->brake;
+        }
+        for (int k = 0; k < 2 && g_joglog; k++) {   /* joglog: every block in platter mode, and the one after */
+            static int was_follow[2];
+            const Deck *d = &g_eng.deck[k], *o = &g_eng.deck[!k];
+            if (d->mj_follow || was_follow[k])
+                od2_log("jog: t %.4f %c follow %d coast %d touch %d playing %d speed %.4f pos %.1f target %.1f brake %d ws %d | %c speed %.4f pll %.4f",
+                        t + 512.0 / g_eng.rate, 'A' + k, d->mj_follow, d->mj_coast, d->mj_touch, d->playing, d->cur_speed, d->pos, d->mj_target,
+                        d->brake, d->ws_active, 'A' + !k, o->cur_speed, o->pll);
+            was_follow[k] = d->mj_follow;
         }
         for (int k = 0; k < 2; k++) {              /* phase at the moment a deck starts */
             Deck *d = &g_eng.deck[k], *o = &g_eng.deck[!k];
@@ -1355,6 +1450,8 @@ static int run_test(void) {
         if (g_fake_on) continuous((float)(512.0 / g_eng.rate));   /* stick tests: run the stick handling */
         apply_pending_cues();                         /* as the app's frame loop does */
         nowplaying_poll(t);
+        pq_log_poll();
+        ratings_poll(t);                              /* the ratings file: its stamp every 5 s */
         save_moved_cues();
         if (t >= next_log) {
             next_log += 1;
@@ -1442,6 +1539,7 @@ int main(int argc, char **argv) {
     mapping_load(g_data);
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();
     keys_import_load(g_data);                         /* before the library worker looks keys up */
+    songs_load(g_data);                               /* songs.tsv names: before the library and the decks name a track */
     library_open(g_music, g_cache, g_eng.rate);
     crates_init(g_data);
     restore_source();
@@ -1467,7 +1565,7 @@ int main(int argc, char **argv) {
         if (got) { wx = rx; wy = ry; ww = rw; wh = rh; }
         od2_log("window: %s", got == 1 ? "restored" : got == 2 ? "saved place is off-screen -- centred" : "first run, centred");
     }
-    SDL_Window *win = SDL_CreateWindow(APP_NAME, wx, wy, ww, wh, wf);
+    SDL_Window *win = SDL_CreateWindow(APP_TITLE, wx, wy, ww, wh, wf);
     if (!win) { od2_log("window: %s", SDL_GetError()); return 1; }
     SDL_Renderer *r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
@@ -1650,10 +1748,14 @@ int main(int argc, char **argv) {
         if (dt > 0.1f) dt = 0.1f;
         continuous(dt);
         nowplaying_poll(now);
+        pq_log_poll();
+        ratings_poll(now);                             /* the ratings file: its stamp every 5 s (the lists redraw on ratings_gen()) */
         save_moved_cues();
         if (mapping_midi_poll() > 0) g_last_input = now_seconds();
+        bfx_tick(now);                                 /* the channel switch's toast, once it has settled */
         midiout_frame(now);                            /* controller lights (changes only), keep-alive */
         feeds_frame(now);                              /* stream feeds (loopMIDI), when switched on */
+        jogdiag_poll(now);                             /* jog diagnostics (test builds): release / coast lines */
         library_poll();                                /* tags / cache / missing files the worker has read */
         source_poll(now);                              /* the crate knob came to rest */
         helper_poll(now);                              /* re-sort the song list when BPMs arrive */
@@ -1684,6 +1786,7 @@ int main(int argc, char **argv) {
             for (int k = 0; k < 2 && !busy; k++) {
                 Deck *d = &g_eng.deck[k];
                 if (d->playing || d->cue_preview || g_ui.vu[k] > 0.002f || d->fx_amt[0] > 0.002f || d->fx_amt[1] > 0.002f) busy = 1;
+                if (fx_beat_busy(&d->bfx)) busy = 1;  /* a Beat FX tail still ringing */
                 if (d->track && atomic_load(&d->track->decode_state) == 0) busy = 1;
             }
             if (!busy && g_ed.t && atomic_load(&g_ed.t->decode_state) == 0) busy = 1;
@@ -1724,7 +1827,7 @@ int main(int argc, char **argv) {
     if (g_ui.sub == 1) mapping_save();
     if (g_desktop) win_store(win);
     helper_close();
-    if (helper_settings_changed() | g_win_changed) settings_save();   /* the helper's place, size, on / off, pin; the deck window's */
+    if (helper_settings_changed() | g_win_changed | settings_take_dirty()) settings_save();   /* the helper's place, size, on / off, pin; the deck window's; the SMP_GAIN knob's level */
     nowplaying_close();
     editor_close();
     library_close();

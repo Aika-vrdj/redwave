@@ -1,4 +1,4 @@
-/* Red Wave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
+/* Redwave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
 /* Crates, as in Mixxx: named lists of songs that point at files wherever they
  * live. A crate is a pool: the order inside it does not matter (the song list
  * sorts by its column titles), and a path is in it at most once.

@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* The browser's song list (g_lib): a folder, or a list of paths (a crate).
  *
  * A folder: the first entry is the parent folder (LIB_UP), then the
@@ -225,6 +225,7 @@ static int add_item(Build *b, const CrateItem *it) {
         str_copy(e->artist, sizeof e->artist, it->artist ? it->artist : "");
         e->named = 1;
     } else tags_from_filename(p, e->title, sizeof e->title, e->artist, sizeof e->artist);
+    songs_apply(p, e->title, sizeof e->title, e->artist, sizeof e->artist);   /* songs.tsv first (the worker's tags get it too) */
     if (it->secs > 0) e->duration = it->secs;         /* until the cache or the analysis has its own */
     return 0;
 }
@@ -359,6 +360,7 @@ static int worker(void *p) {
         if (stat(e->path, &sb) != 0 || !S_ISREG(sb.st_mode)) in->missing = 1;   /* an unplugged drive, a moved file */
         else {
             read_tags(e->path, in->title, sizeof in->title, in->artist, sizeof in->artist, in->key, sizeof in->key);
+            songs_apply(e->path, in->title, sizeof in->title, in->artist, sizeof in->artist);   /* songs.tsv first */
             AnalysisResult r;
             int cached = cache_load_info(g_lib.cache, e->path, &r) == 0;
             in->key_id = key_resolve(in->key, e->path, cached && r.key_done ? r.key : 0, &in->key_src);
@@ -496,7 +498,10 @@ void library_open(const char *root, const char *cache, int rate) {
     scan(&b, dir);
     if (b.n) qsort(b.e, b.n, sizeof(LibEntry), cmp_entry);
     for (int i = 0; i < b.n; i++)                      /* tags and the cache come from the worker */
-        if (b.e[i].kind == LIB_TRACK) tags_from_filename(b.e[i].path, b.e[i].title, sizeof b.e[i].title, b.e[i].artist, sizeof b.e[i].artist);
+        if (b.e[i].kind == LIB_TRACK) {
+            tags_from_filename(b.e[i].path, b.e[i].title, sizeof b.e[i].title, b.e[i].artist, sizeof b.e[i].artist);
+            songs_apply(b.e[i].path, b.e[i].title, sizeof b.e[i].title, b.e[i].artist, sizeof b.e[i].artist);   /* songs.tsv first */
+        }
     str_copy(g_lib.root, sizeof g_lib.root, dir);
     g_lib.src_name[0] = 0;
     install(&b, LIBSRC_FOLDER);

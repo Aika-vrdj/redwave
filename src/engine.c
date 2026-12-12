@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* The audio engine: two decks, mixer, sync, loops, key lock.
  *
  * engine_render() is the whole signal path. It runs in SDL's audio thread,
@@ -33,7 +33,63 @@ const float *engine_cue_buffer(void) { return g_cue; }
 #define JOG_BEND_MAX       0.30
 #define JOG_BEND_SEC       0.08      /* nudge smoothing */
 #define JOG_SEARCH_SEC     0.10      /* fast search: seconds per tick */
+/* release coast (as the Mixxx FLX4 script): a touched platter let go after a
+ * flick on a playing deck keeps spinning and slows back to play speed */
+#define JOG_COAST_WINDOW   0.070     /* wheel speed at the release: ticks over the last 70 ms */
+#define JOG_COAST_BUCKET   0.005     /* ... counted in 5 ms buckets (14 of them) */
+#define JOG_COAST_MIN      4.0       /* slower releases (x normal) end at once */
+#define JOG_COAST_MAX      8.0       /* starting speed cap, x normal */
+#ifndef JOG_COAST_TAU_SEC            /* (#ifndef: a test build may stretch these to reach the caps) */
+#define JOG_COAST_TAU_SEC  0.700     /* speed = play + (v0 - play) * exp(-t / tau) */
+#endif
+#define JOG_COAST_END      0.15      /* ends within this of play speed */
+#ifndef JOG_COAST_MAX_SEC
+#define JOG_COAST_MAX_SEC  3.0       /* ... or after this long, whatever happens */
+#endif
+/* (the preprocessor can't compare floating constants, so the check is a static assert) */
+_Static_assert((long)(JOG_COAST_TAU_SEC * 1e6) > 0, "JOG_COAST_TAU_SEC must be > 0");
+#define JOG_DC_SLOPE_MAX   0.1f      /* mode-switch carry: the old signal's last step counts up to this */
+#define JOG_IDLE_CAP_SEC   5.0       /* safety: platter mode with no touch and no ticks ends after this */
+/* a paused deck flicked and let go spins down to a stop and stays paused (Mixxx FLX4 script: spin*Paused) */
+#define JOG_PCOAST_TAU_SEC 0.550     /* speed = v0 * exp(-t / tau) */
+#define JOG_PCOAST_END     0.05      /* ends below this speed (or after JOG_COAST_MAX_SEC) */
+#define JOG_GRACE_SEC      0.300     /* after a release / during a coast: untouched wheel ticks are the platter
+                                      * still spinning by itself, not a nudge or a search: ignored */
 #define TRIM_SMOOTH_SEC    0.010
+
+/* ---- jog diagnostics (test builds) ----------------------------------------
+ * Every platter release and coast end goes into a small ring of plain structs
+ * that the main thread drains into log.txt (jogdiag_poll). Producers: the
+ * audio thread, and UI-thread commands that hold engine_lock() (which keeps the
+ * audio callback out), so there is one producer at a time; one consumer (the
+ * main loop). No locks, no allocation on the audio side; a full ring drops. */
+#ifdef RW_TEST_BUILD
+int g_jogdiag = 1;
+#else
+int g_jogdiag = 0;
+#endif
+enum { JE_RELEASE, JE_END };
+enum { JR_CONVERGED, JR_CAP, JR_RETOUCH, JR_PLAY, JR_CUE, JR_HOTCUE, JR_JUMP, JR_BRAKE, JR_LOAD,
+       JR_TRACK_END, JR_TRACK_START, JR_IDLE, JR_SPIN, JR_SYNC, JR_LOOP, JR_SEEK, JR_N };
+static const char *const JR_NAME[JR_N] = { "converged", "cap 3 s", "re-touch", "play", "cue", "hotcue", "jump", "brake",
+       "load", "track end", "track start", "idle cap", "backspin", "sync", "loop", "seek" };
+enum { JD_COAST, JD_SLOW, JD_PCOAST, JD_BRAKE, JD_NOFOLLOW };
+typedef struct { unsigned char type, deck, why, playing; int ticks, msgs; float v0, win, dur, speed; } JogEv;
+#define JE_N 64
+static JogEv g_je[JE_N];
+static _Atomic unsigned g_je_w, g_je_r, g_je_lost;
+static void je_push(const JogEv *e) {
+    unsigned w = atomic_load_explicit(&g_je_w, memory_order_relaxed);
+    if (w - atomic_load_explicit(&g_je_r, memory_order_acquire) >= JE_N) { atomic_fetch_add_explicit(&g_je_lost, 1, memory_order_relaxed); return; }
+    g_je[w % JE_N] = *e;
+    atomic_store_explicit(&g_je_w, w + 1, memory_order_release);
+}
+/* end a running coast (and say why) */
+static void coast_end(Deck *d, int why) {
+    if (!d->mj_coast) return;
+    d->mj_coast = 0; d->mj_coast_p = 0;
+    if (g_jogdiag) { JogEv e = { JE_END, (unsigned char)d->id, (unsigned char)why, (unsigned char)d->playing, 0, 0, 0, 0, (float)d->mj_coast_t, (float)d->mj_speed }; je_push(&e); }
+}
 
 /* ---- helpers ------------------------------------------------------------ */
 
@@ -395,7 +451,7 @@ static double ws_step(Deck *d, double speed, double pitch) {
             int j0 = (dlt + WS_TOL) >> 2;
             float xc = dot128(t4, p0 + j0), en = e > 1e-9f ? e : 1e-9f;
             float s = xc * fabsf(xc) / en;
-            if (s > best) { best = s; bd = dlt; }
+            if (s > best || (s == best && abs(dlt) < abs(bd))) { best = s; bd = dlt; }   /* a tie (silence): the nominal place */
             e += p0[j0 + Q] * p0[j0 + Q] + p0[j0 + Q + 1] * p0[j0 + Q + 1] - p0[j0] * p0[j0] - p0[j0 + 1] * p0[j0 + 1];
         }
         int lo = bd - 8 < -WS_TOL ? -WS_TOL : bd - 8, hi = bd + 8 > WS_TOL ? WS_TOL : bd + 8;
@@ -404,7 +460,7 @@ static double ws_step(Deck *d, double speed, double pitch) {
             const float *c = c4[b0 & 3] + (b0 >> 2);
             float xc = dot128(t4, c), en = dot128(c, c) + 1e-9f;
             float s = xc * fabsf(xc) / en;
-            if (s > best) { best = s; bd = dlt; }
+            if (s > best || (s == best && abs(dlt) < abs(bd))) { best = s; bd = dlt; }
         }
         start = nominal + bd * pitch;
     }
@@ -427,7 +483,9 @@ static double ws_step(Deck *d, double speed, double pitch) {
         else read_stereo_rs(t, start, pitch, WS_HS, g0);
         memcpy(w->out, g0, sizeof g0);
     }
-    w->prev_start = start;
+    w->first = !w->primed;
+    w->pp_start = w->primed ? w->prev_start : start; w->pp_pitch = w->primed ? w->cur_pitch : pitch;
+    w->prev_start = start; w->cur_pitch = pitch;
     w->primed = 1;
     double base = w->in_pos;
     w->in_pos += WS_HS * speed;
@@ -436,9 +494,36 @@ static double ws_step(Deck *d, double speed, double pitch) {
         atomic_fetch_add(&d->jumps, 1);
         w->in_pos -= len;
         w->prev_start -= (int64_t)llround(len);
+        w->pp_start -= (int64_t)llround(len);
     }
     w->out_avail = WS_HS; w->out_read = 0;
     return base;
+}
+
+/* The source position being heard at the next output sample: the two overlapping grains'
+ * read positions, weighted by their windows. Not the nominal in_pos: the search moves each
+ * grain up to WS_TOL (8.7 ms) from it, and inside a grain the audio runs at the grain's
+ * pitch rate, not at the tempo. Continuous across steps (k = 0 of a step weighs only the
+ * grain that k = WS_HS of the previous step ended on). */
+#define WS_OFF_SEC 0.5
+static double ws_heard(const Wsola *w) {
+    int k = w->out_read;
+    double cur = w->prev_start + k * w->cur_pitch;
+    if (w->first || k >= WS_HS) return cur;
+    double g = g_win[k];
+    return g * cur + (1 - g) * (w->pp_start + (WS_HS + k) * w->pp_pitch);
+}
+
+/* Leaving WSOLA (key lock off, a pause, the brake, a spin, a jog touch, or a restart of it): carry on from the
+ * position that was being heard, not the smoothed report, so nothing steps. Only when
+ * nothing else moved pos meanwhile (a jump wins). */
+static void ws_settle(Deck *d) {
+    if (d->ws_heard_set && d->pos == d->ws_pos_out) {
+        double np = d->ws_heard < 0 ? 0 : d->ws_heard;
+        if (d->mj_follow) d->mj_target += np - d->pos;   /* a held platter keeps its place */
+        d->pos = np;
+    }
+    d->ws_heard_set = 0;
 }
 
 /* ---- one deck, one sub-block ------------------------------------------- */
@@ -473,30 +558,66 @@ static void deck_render(Deck *d, float *o, int n) {
     /* MIDI jog: touched platter, or a paused deck being turned = platter mode
      * (the playhead follows the wheel); a playing deck turned = nudge */
     int ticks = atomic_exchange_explicit(&d->mj_ticks, 0, memory_order_acq_rel);
+    int msgs = atomic_exchange_explicit(&d->mj_msgs, 0, memory_order_relaxed);
     double sec = (double)n / g_eng.rate;
-    if (d->spin) ticks = 0, d->mj_follow = 0;
-    else if (d->mj_touch || (!d->playing && (ticks || d->mj_follow))) {
+    /* the wheel's speed over the last ~70 ms, for the release coast: 5 ms buckets */
+    d->mj_hist[d->mj_hist_i] += ticks; d->mj_hist_m[d->mj_hist_i] += msgs;
+    for (d->mj_hist_t += sec; d->mj_hist_t >= JOG_COAST_BUCKET; d->mj_hist_t -= JOG_COAST_BUCKET) {
+        d->mj_hist_i = (d->mj_hist_i + 1) & 15; d->mj_hist[d->mj_hist_i] = 0; d->mj_hist_m[d->mj_hist_i] = 0;
+    }
+    int touch = d->mj_touch, released = d->mj_touch_was && !touch;
+    d->mj_touch_was = touch;
+    if (touch || ticks) d->mj_idle = 0;
+    if (d->spin) { ticks = 0; d->mj_follow = 0; coast_end(d, JR_SPIN); }
+    else if (touch || (!d->playing && (ticks || d->mj_follow))) {
         if (!d->mj_follow) {
             d->mj_follow = 1; d->mj_target = d->pos;
             d->mj_speed = d->playing ? d->cur_speed : 0;
             d->mj_gain = !d->playing ? 0.f : brake_tail >= 0 ? brake_tail : 1.f;   /* no level blip out of the brake's fade */
         }
+        if (d->mj_coast && (touch || !d->mj_coast_p)) { coast_end(d, touch ? JR_RETOUCH : JR_TRACK_END); d->mj_target = d->pos; }   /* caught again (or stopped) mid-coast: hold from here */
+        if (d->mj_coast) ticks = 0;                       /* paused coast, not touched: the spin is the coast's (the UI drops these too) */
         d->mj_target += ticks * JOG_SEC_PER_TICK * t->rate;
         if (d->mj_target < 0) d->mj_target = 0;
         if (d->mj_target > total - 1) d->mj_target = (double)(total - 1);
         ticks = 0;
+    }
+    if (released) {
+        /* let go: Mixxx's rate = ticks in the last 70 ms / 0.07 s / 400 ticks/s; a playing deck coasts */
+        int sum = 0, nmsg = 0;
+        const int nb = (int)(JOG_COAST_WINDOW / JOG_COAST_BUCKET + 0.5) - 1;   /* full buckets before the current one */
+        for (int k = 0; k <= nb; k++) { sum += d->mj_hist[(d->mj_hist_i - k) & 15]; nmsg += d->mj_hist_m[(d->mj_hist_i - k) & 15]; }
+        double win = nb * JOG_COAST_BUCKET + d->mj_hist_t;
+        double v0 = sum * JOG_SEC_PER_TICK * t->rate / (win * g_eng.rate);
+        int why = !d->mj_follow ? JD_NOFOLLOW : d->brake ? JD_BRAKE : fabs(v0) < JOG_COAST_MIN ? JD_SLOW : d->playing ? JD_COAST : JD_PCOAST;
+        if (why == JD_COAST || why == JD_PCOAST) {
+            d->mj_coast = 1; d->mj_coast_p = why == JD_PCOAST; d->mj_coast_t = 0;
+            d->mj_coast_v0 = v0 > JOG_COAST_MAX ? JOG_COAST_MAX : v0 < -JOG_COAST_MAX ? -JOG_COAST_MAX : v0;
+        }
+        if (g_jogdiag) { JogEv e = { JE_RELEASE, (unsigned char)d->id, (unsigned char)why, (unsigned char)d->playing, sum, nmsg, (float)v0, (float)win, 0, 0 }; je_push(&e); }
+    }
+    if (d->mj_coast && !d->mj_coast_p && !d->playing) { coast_end(d, JR_TRACK_END); d->mj_target = d->pos; }   /* stopped (track end): come to rest here */
+    if (d->mj_follow && !touch) {
+        /* safety net: platter mode always ends, whatever kept it going */
+        d->mj_idle += sec;
+        if (d->mj_idle > JOG_IDLE_CAP_SEC) {
+            coast_end(d, JR_IDLE); d->mj_target = d->pos;
+            if (d->playing) d->mj_follow = 0;             /* back to normal play, joined on through mj_dc */
+            else if (d->mj_idle > JOG_IDLE_CAP_SEC + 0.5) d->mj_speed = 0;   /* paused: still settling? stop, the caught-up exit below ends it */
+        }
     }
     if (d->playing && !d->mj_follow) d->mj_vel += (ticks / sec - d->mj_vel) * (1.f - expf(-(float)(sec / JOG_BEND_SEC)));
     else d->mj_vel = 0;
 
     float j = d->jog, aj = fabsf(j);
     int scrub = !d->playing && aj > 0.10f && !d->mj_follow;
-    if (!d->playing && !scrub && !d->mj_follow) { d->ws_active = 0; d->cur_speed = 0; d->ks_path = 0; return; }
+    if (!d->playing && !scrub && !d->mj_follow) { ws_settle(d); d->ws_active = 0; d->cur_speed = 0; d->ks_path = 0; return; }
 
     int was_ws = d->ws_active;                        /* the previous block came out of WSOLA (key lock / key shift) */
     double speed, sstep = 0; float gain = 1.f, fgain = -1.f;   /* fgain: platter gain, ramped per sample below */
     float bg0 = -1.f, bg1 = 1.f;                      /* brake: output gain at the block's start / end */
     int was_follow = d->mj_was;
+    int pf_end = 0;                                   /* paused platter came to rest: this block fades out, then it ends */
     if (d->spin) {
         const float T = 1.4f, A = 0.06f, V = 3.0f;
         float t = d->spin_t;
@@ -529,19 +650,37 @@ static void deck_render(Deck *d, float *o, int n) {
         bg1 = (1.f - u1) / 0.15f; if (bg1 > 1) bg1 = 1;
         d->brake_gain = bg1;
     } else if (d->mj_follow) {
+        /* err: the loop wrap moves mj_target with the playhead, so it is the distance still to go */
         double play = (1 + d->tempo) * d->pll, err = d->mj_target - d->pos, want;
-        if (d->mj_touch || !d->playing) {
+        if (!touch && d->mj_coast && d->mj_coast_p) {     /* paused deck flicked: spin down to a stop */
+            d->mj_coast_t += sec;
+            want = d->mj_coast_v0 * exp(-d->mj_coast_t / JOG_PCOAST_TAU_SEC);
+        } else if (touch || !d->playing) {
             want = err / (JOG_FOLLOW_SEC * g_eng.rate);
             if (want > JOG_MAX_SPEED) want = JOG_MAX_SPEED; if (want < -JOG_MAX_SPEED) want = -JOG_MAX_SPEED;
+        } else if (d->mj_coast) {                         /* flicked: slow back down (or up) to play speed */
+            d->mj_coast_t += sec;
+            want = play + (d->mj_coast_v0 - play) * exp(-d->mj_coast_t / JOG_COAST_TAU_SEC);
         } else want = play;                               /* released on a playing deck: spin back up */
         d->mj_speed += (want - d->mj_speed) * (1.0 - exp(-sec / JOG_INERTIA_SEC));
-        if (!d->mj_touch && !d->playing && fabs(err) < 0.5 && fabs(d->mj_speed) < 0.01) {
-            d->mj_follow = 0; d->ws_active = 0; d->cur_speed = 0; return;   /* caught up: paused and silent */
-        }
-        if (!d->mj_touch && d->playing && fabs(d->mj_speed - play) < 0.02) d->mj_follow = 0;   /* back to normal */
+        if (!touch && !d->playing && fabs(err) < 0.5 && fabs(d->mj_speed) < 0.01)
+            pf_end = 1;                                   /* caught up: fade the (nearly still) platter out over this block, then paused and silent */
+        if (d->mj_coast && d->mj_coast_p) {
+            /* almost still (or the time cap): the paused follow settles it here and ends silent (caught-up exit) */
+            d->mj_target = d->pos;
+            if (fabs(d->mj_speed) < JOG_PCOAST_END || d->mj_coast_t > JOG_COAST_MAX_SEC) {
+                coast_end(d, fabs(d->mj_speed) < JOG_PCOAST_END ? JR_CONVERGED : JR_CAP);
+                d->mj_target = d->pos + d->mj_speed * JOG_FOLLOW_SEC * g_eng.rate;   /* no pull back */
+            }
+        } else if (d->mj_coast) {
+            d->mj_target = d->pos;                        /* a touch or a stop takes over from where it is */
+            /* near play speed (or the time cap): the release glide below takes it the rest of the way */
+            if (fabs(d->mj_speed - play) < JOG_COAST_END) coast_end(d, JR_CONVERGED);
+            else if (d->mj_coast_t > JOG_COAST_MAX_SEC) coast_end(d, JR_CAP);
+        } else if (!touch && d->playing && fabs(d->mj_speed - play) < 0.02) d->mj_follow = 0;   /* back to normal */
         speed = d->mj_speed;
         float as = (float)fabs(speed);
-        fgain = (as < 0.05f ? as / 0.05f : 1.f) / (1.f + as / 6.f);  /* a still platter is silent, not a DC step */
+        fgain = pf_end ? 0.f : (as < 0.05f ? as / 0.05f : 1.f) / (1.f + as / 6.f);  /* a still platter is silent, not a DC step */
     } else if (scrub) {
         float m = (aj - 0.10f) / 0.90f;
         speed = copysign(0.12 + 2.0 * m * m + 14.0 * m * m * m * m, j);
@@ -572,6 +711,7 @@ static void deck_render(Deck *d, float *o, int n) {
              * a record that does not turn makes no sound. WSOLA would keep
              * repeating one grain at the 0.25 pitch floor. Silence; the step
              * down fades through mj_dc, and coming back fades in (declick) */
+            ws_settle(d);
             d->ws_active = 0; d->ks_still = 1;
             d->pos += speed * n;
             if (d->pos < 0) d->pos = 0;
@@ -579,20 +719,29 @@ static void deck_render(Deck *d, float *o, int n) {
         }
         if (pitch < 0.25) pitch = 0.25;
         if (d->ks_still) { d->ks_still = 0; d->declick = 0; }   /* moving again after a standstill: fade in */
-        if (!d->ws_active) { ws_reset(&d->ws, d->pos); d->ws_active = 1; }
+        if (!d->ws_active) { ws_settle(d); ws_reset(&d->ws, d->pos); d->ws_active = 1; }   /* (restarted: from what was heard) */
         for (int i = 0; i < n; i++) {
             if (d->ws.out_read >= d->ws.out_avail) ws_step(d, speed, pitch);
             o[2 * i]     = d->ws.out[2 * d->ws.out_read];
             o[2 * i + 1] = d->ws.out[2 * d->ws.out_read + 1];
             d->ws.out_read++;
         }
-        /* audible position: output sample k of a step maps to base + k*speed,
-         * and in_pos = base + WS_HS*speed, so what is sounding now is: */
-        d->pos = d->ws.in_pos - (d->ws.out_avail - d->ws.out_read) * speed;
+        /* reported position: the nominal one plus the smoothed offset of what is heard. The
+         * offset is the WSOLA search's grain placement (up to WS_TOL either way) and, with the
+         * tempo or key moved, a sawtooth of up to a few ms per grain; the sync PLL and the beat
+         * phase should follow its mean, not chase the sawtooth. */
+        {
+            double nom = d->ws.in_pos - (d->ws.out_avail - d->ws.out_read) * speed, h = ws_heard(&d->ws);
+            d->ws.off_s += (h - nom - d->ws.off_s) * (1.0 - exp(-n / (WS_OFF_SEC * g_eng.rate)));
+            d->pos = nom + d->ws.off_s;
+            d->ws_heard = h; d->ws_heard_set = 1;
+        }
         if (d->pos < 0) d->pos = 0;
+        d->ws_pos_out = d->pos;
         if (done && d->ws.in_pos >= total) { d->playing = 0; d->cue_preview = 0; d->pos = (double)total; d->ws_active = 0; d->cur_speed = 0; atomic_fetch_add(&d->jumps, 1); }
     ws_done:;
     } else {
+        ws_settle(d);
         d->ws_active = 0;
         int64_t ready = atomic_load_explicit(&t->frames_ready, memory_order_acquire);
         for (int i = 0; i < n; i++) {
@@ -622,14 +771,25 @@ static void deck_render(Deck *d, float *o, int n) {
         advance:
             d->pos += speed;
             speed += sstep;
-            if (d->loop_on && speed > 0 && d->pos >= d->loop_end) { d->pos -= d->loop_end - d->loop_start; atomic_fetch_add(&d->jumps, 1); }
+            if (d->loop_on && speed > 0 && d->pos >= d->loop_end) {
+                double len = d->loop_end - d->loop_start;
+                d->pos -= len;
+                if (d->mj_follow) d->mj_target -= len;    /* the wheel's target wraps with the playhead */
+                atomic_fetch_add(&d->jumps, 1);
+            } else if (d->loop_on && d->mj_follow && p >= d->loop_start && d->pos < d->loop_start) {
+                /* platter turned (or settling) back out of the loop's start: wrap to its end, as forwards */
+                double len = d->loop_end - d->loop_start;
+                d->pos += len; d->mj_target += len;
+                atomic_fetch_add(&d->jumps, 1);
+            }
             if (d->pos < 0) {
                 d->pos = 0;
-                if (d->mj_follow) { d->mj_speed = 0; continue; }   /* platter: rest against the start */
+                if (d->mj_follow) { d->mj_speed = 0; coast_end(d, JR_TRACK_START); if (d->mj_target < 0) d->mj_target = 0; continue; }   /* platter: rest against the start */
                 d->cur_speed = 0; break;
             }
             if (done && d->pos >= total) {
                 d->pos = (double)total; d->playing = 0; d->cue_preview = 0; d->cur_speed = 0;
+                if (d->mj_coast) { coast_end(d, JR_TRACK_END); d->mj_speed = 0; d->mj_target = d->pos; }   /* a spin runs off the end */
                 atomic_fetch_add(&d->jumps, 1);
                 break;
             }
@@ -647,13 +807,20 @@ static void deck_render(Deck *d, float *o, int n) {
         float g0 = d->mj_gain, gs = (fgain - g0) / n;
         for (int i = 0; i < n; i++) { float g = g0 + gs * (i + 1); o[2 * i] *= g; o[2 * i + 1] *= g; }
         d->mj_gain = fgain;
+        if (pf_end) { d->mj_follow = 0; d->ws_active = 0; d->cur_speed = 0; }   /* (the next block returns silent) */
     }
     /* switching between the platter and normal play (key lock) can't line up
      * sample for sample: carry the step over as a fading offset (~2 ms); the same when PLAY cancels a brake */
     /* the same when a backspin, brake or standstill takes a deck out of WSOLA
      * (a shifted key: the resampler's first sample is not where the grain was) */
     int ws_left = was_ws && !d->ws_active;
-    if (was_follow != (fgain >= 0) || cut_g >= 0 || ws_left) for (int ch = 0; ch < 2; ch++) d->mj_dc[ch] += d->mj_last[ch] - o[ch];
+    /* the carry lands on where the old signal was heading (last sample + its last step), not on the
+     * last sample itself: a repeated sample is a small click of its own */
+    if (was_follow != (fgain >= 0) || cut_g >= 0 || ws_left) for (int ch = 0; ch < 2; ch++) {
+        float step = d->mj_last[ch] - d->mj_last2[ch];
+        if (step > JOG_DC_SLOPE_MAX) step = JOG_DC_SLOPE_MAX; if (step < -JOG_DC_SLOPE_MAX) step = -JOG_DC_SLOPE_MAX;
+        d->mj_dc[ch] += d->mj_last[ch] + step - o[ch];
+    }
     d->mj_was = fgain >= 0;
     d->ks_path = ks_path;
     if (fabsf(d->mj_dc[0]) > 1e-6f || fabsf(d->mj_dc[1]) > 1e-6f) {
@@ -663,6 +830,7 @@ static void deck_render(Deck *d, float *o, int n) {
             d->mj_dc[0] *= k; d->mj_dc[1] *= k;
         }
     }
+    d->mj_last2[0] = n > 1 ? o[2 * (n - 2)] : d->mj_last[0]; d->mj_last2[1] = n > 1 ? o[2 * (n - 2) + 1] : d->mj_last[1];
     d->mj_last[0] = o[2 * (n - 1)]; d->mj_last[1] = o[2 * (n - 1) + 1];
     /* de-click after jumps */
     if (d->declick < 1.f) {
@@ -688,7 +856,7 @@ static void sync_update(Deck *d, Deck *lead) {
     if (tempo > d->range) tempo = d->range;
     if (tempo < -d->range) tempo = -d->range;
     d->tempo = tempo;
-    if (mult != 1 || !d->playing || !lead->playing || d->loop_on || d->spin || lead->spin || d->brake || lead->brake) return;
+    if (mult != 1 || !d->playing || !lead->playing || d->loop_on || d->spin || lead->spin || d->brake || lead->brake || lead->mj_follow) return;   /* a scratched / coasting leader has no beat to follow */
     double e = deck_beat_phase(lead) - deck_beat_phase(d);
     e -= floor(e + 0.5);                                  /* -0.5 .. 0.5 beats */
     d->phase_err = (float)e;
@@ -697,7 +865,39 @@ static void sync_update(Deck *d, Deck *lead) {
     d->pll = 1 + c;
 }
 
-static double quant_start_frames(const Deck *d, const Deck *lead, double ph_d, double ph_l);
+/* Quantized PLAY (Settings > Play button quantization), as in Mixxx: a deck that PLAY
+ * just started plays at once, moved by the smallest amount (at most half a beat) so its
+ * beat phase equals the playing deck's at that very sub-block. Half / double tempo:
+ * the phases are compared on the finer of the two grids (the slower deck's beat lands
+ * on one of the faster deck's beats). Tempos more than 8 % apart (after SYNC matched
+ * them, if on): no move. Returns 1 when the deck was moved. */
+#define PQ_MAX_TEMPO_DIFF 0.08
+static int play_align_apply(Deck *d, const Deck *lead) {
+    if (!g_eng.play_quant || !d->playing || d->loop_on || d->spin || d->brake || d->mj_follow || d->cue_preview) return 0;
+    if (!lead->playing || lead->brake || lead->spin || lead->mj_follow || lead->mj_coast) return 0;
+    if (!analysed(d->track) || !analysed(lead->track)) return 0;
+    double lb = lead->track->bpm * (1 + lead->tempo), db = d->track->bpm * (1 + d->tempo);
+    if (lb <= 0 || db <= 0) return 0;
+    double r = lb / db, m = 1;                            /* m: lead beats per deck beat, 1, 2 or 1/2 */
+    if (fabs(r / 2 - 1) < fabs(r / m - 1)) m = 2;
+    if (fabs(r * 2 - 1) < fabs(r / m - 1)) m = 0.5;
+    if (fabs(r / m - 1) > PQ_MAX_TEMPO_DIFF) return 0;
+    double pl = deck_beat_phase(lead), pd = deck_beat_phase(d);
+    double f = m >= 1 ? m : 1, g = m >= 1 ? 1 : 1 / m;   /* both phases in units of the finer grid */
+    double e = pl * g - pd * f;
+    e -= floor(e + 0.5);                                  /* -0.5 .. 0.5 of a fine beat */
+    double bf = beat_frames(d), shift = e / f * bf, np = d->pos + shift;
+    if (np < 0) { np += bf / f; shift += bf / f; }        /* before the start: one beat later instead */
+    if (np < 0 || np >= total_frames(d->track) - 1) return 0;
+    d->pos = np; d->mj_target = np;
+    d->ws_active = 0; d->ws_heard_set = 0;   /* WSOLA restarts from the aligned position */
+    atomic_fetch_add(&d->jumps, 1);
+    double fl = pl - floor(pl), fd = pd - floor(pd);
+    d->pq_ms = (float)(shift / d->track->rate * 1000); d->pq_pl = (float)(fl > 0.9995 ? 0 : fl); d->pq_pd = (float)(fd > 0.9995 ? 0 : fd);
+    d->pq_sync = d->sync;
+    atomic_fetch_add(&d->pq_seq, 1);
+    return 1;
+}
 
 /* ---- crossfader curves --------------------------------------------------
  * Every curve is smooth (no corners) so a fast cut never clicks:
@@ -752,24 +952,20 @@ void engine_render(float *out, int frames) {
         memset(q, 0, sizeof(float) * 2 * n);
         sync_update(&g_eng.deck[0], &g_eng.deck[1]);
         sync_update(&g_eng.deck[1], &g_eng.deck[0]);
+        if (g_eng.deck[0].play_align && g_eng.deck[1].play_align)   /* both started together: no deck to line up with */
+            g_eng.deck[0].play_align = g_eng.deck[1].play_align = 0;
+        for (int k = 0; k < 2; k++) {                   /* quantized PLAY: line up at the sub-block it starts in */
+            Deck *d = &g_eng.deck[k];
+            if (!d->play_align) continue;
+            d->play_align = 0;
+            if (play_align_apply(d, &g_eng.deck[!k])) sync_update(d, &g_eng.deck[!k]);   /* the PLL sees the aligned phase */
+        }
         double phs[2];                                  /* beat phases at the sub-block start */
         for (int k = 0; k < 2; k++) phs[k] = deck_has_grid(&g_eng.deck[k]) ? deck_beat_phase(&g_eng.deck[k]) : -1e9;
         for (int k = 0; k < 2; k++) {
             Deck *d = &g_eng.deck[k];
             double ph0 = phs[k];
-            if (d->play_wait && !d->playing) {
-                double f = quant_start_frames(d, &g_eng.deck[!k], phs[k], phs[!k]);
-                int s = f < 0 ? 0 : (int)floor(f + 0.5);
-                if (s < n) {                            /* the beat lands in this sub-block */
-                    d->play_wait = 0; d->playing = 1; d->declick = 0;
-                    atomic_fetch_add(&d->jumps, 1);
-                    memset(db, 0, sizeof(float) * 2 * s);
-                    deck_render(d, db + 2 * s, n - s);
-                } else memset(db, 0, sizeof(float) * 2 * n);
-            } else {
-                if (d->playing) d->play_wait = 0;
-                deck_render(d, db, n);
-            }
+            deck_render(d, db, n);
             /* TRIM: first in the channel, so EQ, FX, the cue tap and the meter all follow it */
             float tg0 = d->trim_g, tt = trim_gain(d->trim), tg1 = tg0 + (tt - tg0) * st_trim;
             if (fabsf(tt - tg1) < 1e-4f) tg1 = tt;
@@ -796,11 +992,35 @@ void engine_render(float *out, int frames) {
             float g0 = d->volume * d->volume * (k == 0 ? pa : pb) * g_eng.master_gain;
             float g1 = d->volume * d->volume * (k == 0 ? na : nb) * g_eng.master_gain;
             float gs = (g1 - g0) / n, pk = 0;
-            for (int i = 0; i < n; i++) {
-                float g = g0 + gs * (i + 1);
-                float v0 = db[2 * i] * g, v1 = db[2 * i + 1] * g;
-                o[2 * i] += v0; o[2 * i + 1] += v1;
-                float av = fabsf(v0) > fabsf(v1) ? fabsf(v0) : fabsf(v1); if (av > pk) pk = av;
+            /* Beat FX: after the channel fader and crossfader, so an echo keeps ringing
+             * when the fader comes down (echo out); not in the headphone cue */
+            int bcut = atomic_load_explicit(&g_eng.bfx_cut, memory_order_acquire), cut = bcut != d->bfx_cut_seen;
+            d->bfx_cut_seen = bcut;
+            int bact = g_eng.bfx_on && (g_eng.bfx_route >> k & 1);
+            if (!bact && !fx_beat_busy(&d->bfx)) {
+                fx_beat_idle(&d->bfx);
+                for (int i = 0; i < n; i++) {
+                    float g = g0 + gs * (i + 1);
+                    float v0 = db[2 * i] * g, v1 = db[2 * i + 1] * g;
+                    o[2 * i] += v0; o[2 * i + 1] += v1;
+                    float av = fabsf(v0) > fabsf(v1) ? fabsf(v0) : fabsf(v1); if (av > pk) pk = av;
+                }
+            } else {
+                for (int i = 0; i < n; i++) { float g = g0 + gs * (i + 1); db[2 * i] *= g; db[2 * i + 1] *= g; }
+                /* the deck's level for NOISE (it adds a sound of its own): fader x crossfader,
+                 * and nothing on an empty deck (5 ms ramp) */
+                float lt = d->track ? 1.f : 0.f, l0 = d->bfx_live, l1 = l0 + (lt - l0) * (float)n / (0.005f * g_eng.rate);
+                if ((lt > l0 && l1 > lt) || (lt < l0 && l1 < lt)) l1 = lt;
+                d->bfx_live = l1;
+                int bb = g_eng.bfx_beat;
+                fx_beat_process(&d->bfx, g_eng.bfx_type, bact, cut, g_eng.bfx_tails,
+                                bb >= 0 && bb < NBFX_BEATS ? BFX_BEATS[bb] : 1.f, g_eng.bfx_level, g0 * l0, g1 * l1,
+                                db, n, bpm, ph0, g_eng.rate);
+                for (int i = 0; i < n; i++) {
+                    float v0 = db[2 * i], v1 = db[2 * i + 1];
+                    o[2 * i] += v0; o[2 * i + 1] += v1;
+                    float av = fabsf(v0) > fabsf(v1) ? fabsf(v0) : fabsf(v1); if (av > pk) pk = av;
+                }
             }
             if (pk > d->vu) d->vu = pk;
         }
@@ -1090,8 +1310,10 @@ void engine_routing_apply(const char *master, const char *cue) {
 static void fx_setup(void) {
     for (int k = 0; k < 2; k++)
         for (int s = 0; s < 2; s++) fx_init(&g_eng.deck[k].fx[s], g_eng.rate);
+    for (int k = 0; k < 2; k++) fx_init_beat(&g_eng.deck[k].bfx, g_eng.rate);
     g_eng.fx_type[0][0] = g_eng.fx_type[1][0] = FX_HPF;
     g_eng.fx_type[0][1] = g_eng.fx_type[1][1] = FX_LPF;
+    g_eng.bfx_type = FX_ECHO; g_eng.bfx_beat = 1; g_eng.bfx_route = 3; g_eng.bfx_tails = 1; g_eng.bfx_level = 0.5f;
 }
 
 int engine_open(int want_rate, int block, int offline) {
@@ -1142,10 +1364,12 @@ void engine_close(void) {
 
 /* ---- commands (UI thread) ---------------------------------------------- */
 
-static void jump_to(Deck *d, double pos) {
+static void jump_to_r(Deck *d, double pos, int why) {   /* why: JR_ reason, for the jog log */
     atomic_fetch_add(&d->jumps, 1);
     d->pos = pos < 0 ? 0 : pos;
+    d->ws_heard_set = 0;                         /* (a jump wins over where WSOLA was) */
     d->mj_target = d->pos;                       /* a platter being turned continues from here */
+    if (d->mj_coast) { coast_end(d, why); if (!d->mj_touch) d->mj_follow = 0; }   /* hot cue / jump / CUE: the coast ends */
     d->ws_active = 0;
     d->declick = 0;
 }
@@ -1156,10 +1380,14 @@ void deck_load(Deck *d, Track *t) {
     d->track = t;
     d->load_seq++;
     d->pos = 0; d->cue = 0; d->playing = 0; d->cue_preview = 0; d->hc_preview = 0; d->brake = 0;
-    d->loop_on = 0; d->ws_active = 0; d->pll = 1; d->declick = 0; d->play_wait = 0;
+    d->loop_on = 0; d->ws_active = 0; d->pll = 1; d->declick = 0; d->play_align = 0; d->ws_heard_set = 0;
     atomic_store(&d->mj_ticks, 0);                    /* jog state belongs to the old track */
+    coast_end(d, JR_LOAD);                            /* (logged with the speed it had) */
     d->mj_follow = 0; d->mj_target = 0; d->mj_speed = 0; d->mj_vel = 0; d->mj_was = 0;
-    d->mj_dc[0] = d->mj_dc[1] = 0; d->mj_last[0] = d->mj_last[1] = 0;
+    d->mj_dc[0] = d->mj_dc[1] = 0; d->mj_last[0] = d->mj_last[1] = 0; d->mj_last2[0] = d->mj_last2[1] = 0;
+    d->mj_idle = 0; d->mj_touch_was = d->mj_touch;
+    memset(d->mj_hist_m, 0, sizeof d->mj_hist_m); atomic_store(&d->mj_msgs, 0);
+    memset(d->mj_hist, 0, sizeof d->mj_hist); d->mj_hist_i = 0; d->mj_hist_t = 0;
     d->brake_cut = 0;
     d->key_shift = 0; d->ks_path = 0; d->ks_still = 0;               /* a new track starts in its own key */
     engine_unlock();
@@ -1173,60 +1401,50 @@ static void brake_start(Deck *d, int ms) {
 }
 void deck_brake(Deck *d) {
     engine_lock();
+    int coasting = d->mj_coast && !d->mj_touch && d->playing && !d->cue_preview && !d->brake && !d->spin;
+    if (coasting) { coast_end(d, JR_BRAKE); d->mj_follow = 0; }   /* BRAKE during a coast: power off from the coast's speed */
     if (d->playing && !d->cue_preview && !d->brake && !d->spin && !d->mj_follow) brake_start(d, g_eng.brake_ms > 0 ? g_eng.brake_ms : 1000);
+    if (coasting) d->brake_v0 = d->cur_speed;            /* (brake_start takes play speed for a deck going backwards) */
     engine_unlock();
 }
 
 void deck_play(Deck *d) {
     if (!deck_ready(d)) { msg("DECK %c: load a track first", 'A' + d->id); return; }
     engine_lock();
+    int pcoast = d->mj_coast && d->mj_coast_p && !d->playing;   /* PLAY on a paused deck's spin: play on from it, already sounding */
+    int coast = d->mj_coast;
+    if (d->mj_coast) {                                  /* PLAY ends a coast: pausing, the platter comes to rest just ahead */
+        coast_end(d, JR_PLAY);
+        d->mj_target = d->pos + d->mj_speed * JOG_FOLLOW_SEC * g_eng.rate;   /* where the follow would be at this speed: no pull back */
+    }
     if (d->brake && !d->playing) d->brake = 0;          /* stale: stopped some other way */
+    d->play_align = 0;
     if (d->cue_preview) { d->cue_preview = 0; d->hc_preview = 0; }   /* CUE (or a hot cue pad) held + PLAY: keep going */
-    else if (d->play_wait) d->play_wait = 0;            /* armed: pressing again cancels */
     else if (d->brake) { d->brake = 0; d->brake_cut = 1; }   /* braking: back to full speed at once, joined on smoothly */
     else if (d->playing && g_eng.brake_ms > 0 && !d->spin && !d->mj_follow) brake_start(d, g_eng.brake_ms);
     else {
-        if (!d->playing && d->track->total_frames > 0 && d->pos >= d->track->total_frames - 1) jump_to(d, d->cue);
-        const Deck *lead = &g_eng.deck[!d->id];
-        if (!d->playing && g_eng.play_quant && d->sync && lead->playing && !lead->brake && analysed(d->track) && analysed(lead->track)) {
-            d->play_wait = 1;                           /* starts on the lead's matching beat */
-        } else {
-            d->playing = !d->playing;
-            atomic_fetch_add(&d->jumps, 1);
-            if (d->playing) d->declick = 0;
-        }
+        if (!d->playing && d->track->total_frames > 0 && d->pos >= d->track->total_frames - 1) jump_to_r(d, d->cue, JR_PLAY);
+        d->playing = !d->playing;
+        atomic_fetch_add(&d->jumps, 1);
+        if (d->playing && !pcoast) d->declick = 0;   /* (out of a spin: the release glide joins it to play speed) */
+        d->play_align = d->playing && !coast && g_eng.play_quant;   /* the audio thread lines it up (play_align_apply) */
     }
     engine_unlock();
-}
-
-/* Quantized PLAY: frames until the lead deck's beat phase reaches this
- * deck's (both run at the same effective tempo under SYNC), or -1 when the
- * conditions are gone and the deck should simply start now. */
-static double quant_start_frames(const Deck *d, const Deck *lead, double ph_d, double ph_l) {
-    if (!d->sync || !lead->playing || lead->brake || !analysed(d->track) || !analysed(lead->track)) return -1;
-    double lead_bpm = lead->track->bpm * (1 + lead->tempo);
-    double r = lead_bpm / d->track->bpm;
-    if (fabs(r * 2 - 1) < fabs(r - 1) || fabs(r / 2 - 1) < fabs(r - 1)) return -1;   /* half / double: no phase lock */
-    double bpf = lead_bpm * lead->pll / 60.0 / g_eng.rate;                         /* lead beats per output frame */
-    double delta = (ph_d - floor(ph_d)) - (ph_l - floor(ph_l));
-    delta -= floor(delta);
-    if (delta > 0.999) delta = 0;
-    return delta / bpf;
 }
 
 void deck_cue_down(Deck *d) {
     if (!deck_ready(d)) return;
     engine_lock();
-    d->play_wait = 0;
+    d->play_align = 0;
     if (d->playing && !d->cue_preview) {               /* back-cue */
         d->playing = 0; d->brake = 0;
-        jump_to(d, d->cue);
+        jump_to_r(d, d->cue, JR_CUE);
     } else if (!d->playing) {
         if (fabs(d->pos - d->cue) > d->track->rate * 0.004) {
             d->cue = snap_beat(d, d->pos);
             msg("DECK %c: CUE set", 'A' + d->id);
         }
-        jump_to(d, d->cue);
+        jump_to_r(d, d->cue, JR_CUE);
         d->playing = 1; d->cue_preview = 1; d->hc_preview = 0;
     }
     engine_unlock();
@@ -1234,7 +1452,7 @@ void deck_cue_down(Deck *d) {
 
 void deck_cue_up(Deck *d) {
     engine_lock();
-    if (d->cue_preview && !d->hc_preview) { d->playing = 0; d->cue_preview = 0; jump_to(d, d->cue); }   /* a hot cue pad's preview ends with its pad */
+    if (d->cue_preview && !d->hc_preview) { d->playing = 0; d->cue_preview = 0; jump_to_r(d, d->cue, JR_CUE); }   /* a hot cue pad's preview ends with its pad */
     engine_unlock();
 }
 
@@ -1261,7 +1479,7 @@ void deck_sync_toggle(Deck *d) {
     if (best == r && d->playing && o->playing && !d->loop_on) {
         double e = deck_beat_phase(o) - deck_beat_phase(d);
         e -= floor(e + 0.5);
-        if (fabs(e) > 0.06) jump_to(d, d->pos + e * beat_frames(d));
+        if (fabs(e) > 0.06) jump_to_r(d, d->pos + e * beat_frames(d), JR_SYNC);
     }
     engine_unlock();
     if (out_of_range) msg("DECK %c: SYNC -- tempo outside +/-%.0f%%", 'A' + d->id, d->range * 100);
@@ -1289,7 +1507,7 @@ void deck_loop_scale(Deck *d, float f) {
     if (d->loop_on && deck_has_grid(d)) {
         double len = nb * beat_frames(d);
         d->loop_end = d->loop_start + len;
-        if (d->pos >= d->loop_end) jump_to(d, d->loop_start + fmod(d->pos - d->loop_start, len));
+        if (d->pos >= d->loop_end) jump_to_r(d, d->loop_start + fmod(d->pos - d->loop_start, len), JR_LOOP);
     }
     engine_unlock();
     msg("DECK %c: LOOP %s%g beats", 'A' + d->id, nb < 1 ? "1/" : "", nb < 1 ? 1 / nb : nb);
@@ -1343,7 +1561,7 @@ void deck_beat_jump(Deck *d, int beats) {
     if (np < 0) np = 0; if (np > len - 1) np = len - 1;
     delta = np - d->pos;
     if (d->loop_on) { d->loop_start += delta; d->loop_end += delta; }
-    jump_to(d, np);
+    jump_to_r(d, np, JR_JUMP);
     engine_unlock();
     msg("DECK %c: JUMP %+d", 'A' + d->id, beats);
 }
@@ -1361,9 +1579,9 @@ void deck_hotcue(Deck *d, int i) {
         return;
     }
     engine_lock();
-    d->play_wait = 0;
+    d->play_align = 0;
     d->brake = 0;                                       /* slam back in: plays on from the hot cue at full speed */
-    jump_to(d, (t->hotcue[i] < len ? t->hotcue[i] : len) * t->rate);   /* (jump_to fades in) */
+    jump_to_r(d, (t->hotcue[i] < len ? t->hotcue[i] : len) * t->rate, JR_HOTCUE);   /* (jump_to fades in) */
     if (!d->playing || d->cue_preview) {               /* stopped (or already previewing): play while the pad is held, as CUE does */
         d->playing = 1; d->cue_preview = 1; d->hc_preview = i + 1;
     }
@@ -1379,8 +1597,8 @@ void deck_hotcue_up(Deck *d, int i) {
     if (d->cue_preview && d->hc_preview == i + 1 && d->track) {
         double len = deck_length(d), c = d->track->hotcue[i];
         d->playing = 0; d->cue_preview = 0;
-        if (c >= 0) jump_to(d, (c < len ? c : len) * d->track->rate);
-        else jump_to(d, d->cue);                        /* the pad was deleted mid-preview: the main cue, as CUE's release */
+        if (c >= 0) jump_to_r(d, (c < len ? c : len) * d->track->rate, JR_HOTCUE);
+        else jump_to_r(d, d->cue, JR_HOTCUE);                        /* the pad was deleted mid-preview: the main cue, as CUE's release */
     }
     if (d->hc_preview == i + 1) d->hc_preview = 0;
     engine_unlock();
@@ -1393,15 +1611,81 @@ void deck_hotcue_delete(Deck *d, int i) {
     msg("DECK %c: HOT CUE %d deleted", 'A' + d->id, i + 1);
 }
 
-void deck_jog_ticks(Deck *d, int ticks) { atomic_fetch_add_explicit(&d->mj_ticks, ticks, memory_order_release); }
-void deck_jog_touch(Deck *d, int on) { d->mj_touch = on; }
+/* jog diagnostics, main thread only: wheel activity per ~100 ms and touch changes */
+static struct { int ticks, msgs, maxmsg, touched_in; double t0; int touch_lines; double touch_t0; int touch_quiet; int ign_ticks, ign_msgs, ign_coast, ign_seen; double ign_t0; } g_jd[2];
+static double g_jog_now;                              /* main thread's clock (set by jogdiag_poll) */
+static double g_jog_rel_t[2] = { -1e9, -1e9 };        /* when each platter was last let go */
+/* untouched wheel ticks during a coast or just after a release: the platter spinning on by
+ * itself (the FLX4 keeps sending them), not a nudge, scrub or search; the coast is the spin */
+static int jog_ignore(Deck *d, int ticks) {
+    int k = d->id & 1;
+    if (d->mj_touch || !(d->mj_coast || g_jog_now - g_jog_rel_t[k] < JOG_GRACE_SEC)) return 0;
+    if (!g_jd[k].ign_msgs) g_jd[k].ign_t0 = g_jog_now;
+    g_jd[k].ign_ticks += ticks; g_jd[k].ign_msgs++; if (d->mj_coast) g_jd[k].ign_coast = 1;
+    return 1;
+}
+void deck_jog_ticks(Deck *d, int ticks) {
+    if (jog_ignore(d, ticks)) return;
+    if (g_jogdiag) {
+        int k = d->id & 1, a = ticks < 0 ? -ticks : ticks;
+        g_jd[k].ticks += ticks; g_jd[k].msgs++; if (a > g_jd[k].maxmsg) g_jd[k].maxmsg = a;
+        if (d->mj_touch) g_jd[k].touched_in = 1;
+        atomic_fetch_add_explicit(&d->mj_msgs, 1, memory_order_relaxed);
+    }
+    atomic_fetch_add_explicit(&d->mj_ticks, ticks, memory_order_release);
+}
+void deck_jog_touch(Deck *d, int on) {
+    if (g_jogdiag && !d->mj_touch != !on) {
+        int k = d->id & 1;
+        if (++g_jd[k].touch_lines <= 20) od2_log("jog %c: touch %s", 'A' + k, on ? "on" : "off");   /* at most 20 lines per second */
+        else g_jd[k].touch_quiet++;
+    }
+    if (d->mj_touch && !on) g_jog_rel_t[d->id & 1] = g_jog_now;
+    d->mj_touch = on;
+}
+
+void jogdiag_poll(double now) {
+    g_jog_now = now;
+    if (!g_jogdiag) { g_jd[0].ign_msgs = g_jd[1].ign_msgs = 0; return; }   /* (counts only matter for the log) */
+    for (unsigned r = atomic_load_explicit(&g_je_r, memory_order_relaxed); r != atomic_load_explicit(&g_je_w, memory_order_acquire); r++) {
+        JogEv e = g_je[r % JE_N];
+        atomic_store_explicit(&g_je_r, r + 1, memory_order_release);
+        char c = 'A' + (e.deck & 1);
+        if (e.type == JE_RELEASE) {
+            static const char *const D[] = { "COAST", "no coast (below 4.0x)", "COAST (paused)", "no coast (braking)", "no coast (not in platter mode)" };
+            od2_log("coast %c: release %s v0=%.2fx (ticks %+d in %d batches/%.0fms) -> %s", c, e.playing ? "playing" : "paused",
+                    e.v0, e.ticks, e.msgs, e.win * 1000, D[e.why < 5 ? e.why : 4]);
+        } else
+            od2_log("coast %c: end after %.2f s at %.2fx (%s)", c, e.dur, e.speed, e.why < JR_N ? JR_NAME[e.why] : "?");
+    }
+    unsigned lost = atomic_exchange_explicit(&g_je_lost, 0, memory_order_relaxed);
+    if (lost) od2_log("coast: %u events lost (log ring full)", lost);
+    for (int k = 0; k < 2; k++) {
+        if (now - g_jd[k].touch_t0 >= 1.0) {
+            if (g_jd[k].touch_quiet) od2_log("jog %c: %d more touch changes not logged", 'A' + k, g_jd[k].touch_quiet);
+            g_jd[k].touch_t0 = now; g_jd[k].touch_lines = 0; g_jd[k].touch_quiet = 0;
+        }
+        if (now - g_jd[k].t0 < 0.1) continue;
+        double dt = now - g_jd[k].t0;
+        if (g_jd[k].msgs && (g_jd[k].touched_in || g_eng.deck[k].mj_touch))   /* only while the platter top is touched */
+            od2_log("jog %c: %3.0f ms  ticks %+4d in %2d msgs (max %d/msg) = %+.2fx", 'A' + k, dt * 1000, g_jd[k].ticks, g_jd[k].msgs,
+                    g_jd[k].maxmsg, dt > 0 && dt < 1 ? g_jd[k].ticks * JOG_SEC_PER_TICK / dt : 0.0);
+        if (g_jd[k].ign_msgs && g_jd[k].ign_msgs == g_jd[k].ign_seen) {   /* one line per spin-on, once the ticks stop */
+            od2_log("jog %c: ignored %+d ticks in %d msgs over %.1f s %s (platter spinning on by itself)", 'A' + k, g_jd[k].ign_ticks,
+                    g_jd[k].ign_msgs, now - g_jd[k].ign_t0, g_jd[k].ign_coast ? "during coast" : "after release");
+            g_jd[k].ign_ticks = g_jd[k].ign_msgs = g_jd[k].ign_coast = 0;
+        }
+        g_jd[k].ign_seen = g_jd[k].ign_msgs;
+        g_jd[k].t0 = now; g_jd[k].ticks = g_jd[k].msgs = g_jd[k].maxmsg = g_jd[k].touched_in = 0;
+    }
+}
 void deck_jog_search(Deck *d, int ticks) {
-    if (!deck_ready(d)) return;
+    if (!deck_ready(d) || jog_ignore(d, ticks)) return;
     double s = d->pos / d->track->rate + ticks * JOG_SEARCH_SEC, len = deck_length(d);
     deck_seek_seconds(d, s < 0 ? 0 : s > len ? len : s);
 }
 
 void deck_seek_seconds(Deck *d, double s) {
     if (!d->track) return;
-    engine_lock(); jump_to(d, s * d->track->rate); engine_unlock();
+    engine_lock(); jump_to_r(d, s * d->track->rate, JR_SEEK); engine_unlock();
 }

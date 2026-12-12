@@ -1,4 +1,4 @@
-# Building Red Wave (decks4all)
+# Building Redwave (decks4all)
 
 Everything builds from one `Makefile`. The handheld, Linux and Windows
 packages are made on Linux (Debian/Ubuntu commands shown); the macOS app is
@@ -38,7 +38,7 @@ package (2.0.18 or newer).
 
     sudo apt install gcc-mingw-w64-x86-64 zip
     make fetch-sdl-windows            # once: SDL2 MinGW development files into cross/windows/
-    make windows                      # -> build/win/redwave.exe, dist/redwave-1.0.1-Windows.zip
+    make windows                      # -> build/win/redwave.exe, dist/redwave-1.1.0-Windows.zip
 
 The result is one self-contained `redwave.exe` (SDL2 linked statically; only
 Windows' own DLLs are used). It keeps its settings in `%APPDATA%\decks4all`:

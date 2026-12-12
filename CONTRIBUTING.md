@@ -1,13 +1,13 @@
-# Contributing to Red Wave
+# Contributing to Redwave
 
-Red Wave is a modified version of decks4all by Kim Schultz. Please report
-Red Wave problems here, not to Kim.
+Redwave is a modified version of decks4all by Kim Schultz. Please report
+Redwave problems here, not to Kim.
 
 Thank you for wanting to help! Bug reports, ideas, fixes and ports to new
 devices are all welcome.
 
 ## Reporting a bug
-Please open an issue on the Red Wave GitHub repo, and say:
+Please open an issue on the Redwave GitHub repo, and say:
 
 - which device or computer you're on,
 - what you were doing when it happened,

@@ -1,4 +1,4 @@
-/* Red Wave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
+/* Redwave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
 /* Now-playing feed for stream overlays (UI thread only).
  *
  * nowplaying_poll() runs once per frame. It watches both decks and writes

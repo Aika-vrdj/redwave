@@ -1,4 +1,4 @@
-/* Red Wave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
+/* Redwave -- Copyright (C) 2026 Aika. SPDX-License-Identifier: GPL-3.0-or-later */
 /* The helper window (desktop only): a second, resizable window beside the
  * deck window. It shows the song list of the browser's source -- the folder
  * browsed last or a crate -- so tracks can be picked without opening the
@@ -48,13 +48,15 @@
 #define FOOT_H   20
 #define SRC_H    24              /* a sidebar / dropdown / menu row */
 #define NARROW_W 420             /* below this the sidebar becomes a dropdown */
+#define STAR_H   10              /* rating stars, px across */
+#define RATE_W   80              /* the RATING column: five stars and the vote count */
 #define SIDE_MIN 90
 #define DRAG_PX  6               /* a press becomes a drag past this */
 #define DROP_MAX 5000            /* files one drop may add */
 #define OFFSCREEN_ID 0x7FFF0001u /* window ID used by the offscreen fallback (tests) */
 
-enum { SORT_NONE, SORT_ARTIST, SORT_TITLE, SORT_BPM, SORT_KEY, SORT_LEN, NSORT };
-static const char *SORT_NAMES[NSORT] = { "none", "artist", "title", "bpm", "key", "length" };
+enum { SORT_NONE, SORT_ARTIST, SORT_TITLE, SORT_BPM, SORT_KEY, SORT_LEN, SORT_RATING, NSORT };
+static const char *SORT_NAMES[NSORT] = { "none", "artist", "title", "bpm", "key", "length", "rating" };
 
 static SDL_Window   *g_hw, *g_main;
 static SDL_Renderer *g_hr;
@@ -101,6 +103,7 @@ static struct {
     int dd_rows;
     int list_y, list_rows;                    /* songs */
     int art_x, art_w, tit_x, tit_w, bpm_r, key_r, time_r, show_bpm, show_key, show_time;
+    int rate_x, show_rate;                    /* the stars' left edge (ratings_file set and room for them) */
     Box hdr[NSORT];                           /* column titles (sort) */
     int foot;
     int px, py, pw, ph, pcols, gap;           /* sampler pads */
@@ -146,9 +149,14 @@ static int matches(const LibEntry *e) {
 static const char *entry_key(const LibEntry *e) { return e->key_id ? key_text(e->key_id) : e->key; }
 
 static int g_sort_col, g_sort_desc;                   /* while sorting */
+/* Rating: looked up once per sort (ratings.c, this thread) into g_rk, by library index:
+ * the average, then the votes; songs without votes last */
+static struct RKey { float avg; int votes; } *g_rk; static int g_rk_cap;
+static int g_rows_rgen = -1;                          /* ratings_gen() the rows were sorted with */
 static int known(const LibEntry *e) {                 /* has a value in the sort column */
     if (e->missing && g_sort_col != SORT_ARTIST && g_sort_col != SORT_TITLE) return 0;   /* not on disk: last */
     switch (g_sort_col) {
+    case SORT_RATING: return g_rk && g_rk[e - g_lib.e].votes > 0;
     case SORT_BPM: return e->state == 1 && e->bpm > 0;
     case SORT_LEN: return e->duration > 0;
     case SORT_KEY: return e->key_id || e->key[0] ? 1 : 0;
@@ -166,6 +174,12 @@ static int cmp_rows(const void *a, const void *b) {
         case SORT_TITLE:  c = fold_cmp(x->title, y->title); break;
         case SORT_BPM:    c = x->bpm < y->bpm ? -1 : x->bpm > y->bpm; break;
         case SORT_LEN:    c = x->duration < y->duration ? -1 : x->duration > y->duration; break;
+        case SORT_RATING: {
+            const struct RKey *p = &g_rk[i], *q = &g_rk[j];
+            c = p->avg < q->avg ? -1 : p->avg > q->avg;
+            if (!c) c = (p->votes > q->votes) - (p->votes < q->votes);
+            break;
+        }
         case SORT_KEY: {
             int rx = key_rank(x->key_id), ry = key_rank(y->key_id);
             if ((rx < 0) != (ry < 0)) return rx < 0 ? 1 : -1;   /* text that is no key: after the wheel */
@@ -183,10 +197,24 @@ static int cmp_rows(const void *a, const void *b) {
 /* only the tracks move: the parent folder and the folders stay on top */
 static void sort_rows(void) {
     g_sort_col = g_set.helper_sort; g_sort_desc = g_set.helper_sort_desc;
+    g_rows_rgen = ratings_gen();
+    if (g_sort_col == SORT_RATING && !ratings_on()) return;   /* no ratings file: as listed */
     if (g_sort_col <= SORT_NONE || g_sort_col >= NSORT) return;
     int first = 0;
     while (first < g_nrows && g_lib.e[g_rows[first]].kind != LIB_TRACK) first++;
     if (g_nrows - first < 2) return;
+    if (g_sort_col == SORT_RATING) {
+        if (g_lib.n > g_rk_cap) {
+            struct RKey *p = realloc(g_rk, sizeof *p * (size_t)(g_lib.n + 64));
+            if (!p) return;
+            g_rk = p; g_rk_cap = g_lib.n + 64;
+        }
+        for (int r = first; r < g_nrows; r++) {
+            int i = g_rows[r]; Rating rt;
+            if (ratings_find(g_lib.e[i].artist, g_lib.e[i].title, &rt)) { g_rk[i].avg = rt.avg; g_rk[i].votes = rt.votes; }
+            else { g_rk[i].avg = 0; g_rk[i].votes = 0; }
+        }
+    }
     if (g_lib.mu) SDL_LockMutex(g_lib.mu);            /* bpm / duration come from the analysis threads */
     qsort(g_rows + first, g_nrows - first, sizeof(int), cmp_rows);
     if (g_lib.mu) SDL_UnlockMutex(g_lib.mu);
@@ -720,7 +748,7 @@ int helper_open(SDL_Window *main_win) {
     }
     if (w < HMIN_W) w = HMIN_W;
     if (h < HMIN_H) h = HMIN_H;
-    g_hw = SDL_CreateWindow(APP_NAME " - library", x, y, w, h,
+    g_hw = SDL_CreateWindow(APP_TITLE " - library", x, y, w, h,
                             SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | (g_top ? SDL_WINDOW_ALWAYS_ON_TOP : 0));
     if (!g_hw) {
         od2_log("helper: window: %s", SDL_GetError());
@@ -847,9 +875,10 @@ static void sort_set(int col, int desc) {
     rows_update();                                    /* the selection stays on its track (g_ui.sel) and comes into view */
     touch();
 }
-static void sort_click(int col) {
-    if (g_set.helper_sort != col) sort_set(col, 0);
-    else if (!g_set.helper_sort_desc) sort_set(col, 1);
+static void sort_click(int col) {                    /* RATING starts with the best (high-low), the others low-high */
+    int first = col == SORT_RATING;
+    if (g_set.helper_sort != col) sort_set(col, first);
+    else if (g_set.helper_sort_desc == first) sort_set(col, !first);
     else sort_set(SORT_NONE, 0);
 }
 void helper_sort_by_name(const char *s) {
@@ -902,17 +931,19 @@ static void layout(int W, int H) {
         L.dd_rows = rows;
     }
     /* songs: columns from the right; when narrow KEY goes first, then TIME, then BPM */
-    const int left = L.x0 + 60, right = W - 14, tw = 40, kw = 36, bw = 48, gap = 10, need = 150;
-    L.show_bpm = L.show_key = L.show_time = 1;
+    /* RATING (ratings_file set) goes first of all, and needs more room for the names */
+    const int left = L.x0 + 14, right = W - 14, tw = 40, kw = 36, bw = 48, rw = RATE_W, gap = 10, need = 150;
+    L.show_bpm = L.show_key = L.show_time = 1; L.show_rate = ratings_on();
     for (;;) {
-        int used = (L.show_time ? tw + gap : 0) + (L.show_key ? kw + gap : 0) + (L.show_bpm ? bw + gap : 0);
-        if (right - used - left >= need || !L.show_bpm) break;
-        if (L.show_key) L.show_key = 0; else if (L.show_time) L.show_time = 0; else L.show_bpm = 0;
+        int used = (L.show_time ? tw + gap : 0) + (L.show_key ? kw + gap : 0) + (L.show_bpm ? bw + gap : 0) + (L.show_rate ? rw + gap : 0);
+        if (right - used - left >= need + (L.show_rate ? 40 : 0) || !L.show_bpm) break;
+        if (L.show_rate) L.show_rate = 0; else if (L.show_key) L.show_key = 0; else if (L.show_time) L.show_time = 0; else L.show_bpm = 0;
     }
     int r = right;
     if (L.show_time) { L.time_r = r; r -= tw + gap; }
     if (L.show_key)  { L.key_r = r;  r -= kw + gap; }
     if (L.show_bpm)  { L.bpm_r = r;  r -= bw + gap; }
+    if (L.show_rate) { r -= rw; L.rate_x = r; r -= gap; }
     int flex = r - left;
     L.art_x = left; L.art_w = flex * 2 / 5 - 10;
     L.tit_x = left + flex * 2 / 5; L.tit_w = r - L.tit_x;
@@ -922,6 +953,7 @@ static void layout(int W, int H) {
     if (L.show_bpm) L.hdr[SORT_BPM] = (Box){ L.bpm_r - bw, cy, bw + 4, COLS_H };
     if (L.show_key) L.hdr[SORT_KEY] = (Box){ L.key_r - kw, cy, kw + 4, COLS_H };
     if (L.show_time) L.hdr[SORT_LEN] = (Box){ L.time_r - tw, cy, tw + 4, COLS_H };
+    if (L.show_rate) L.hdr[SORT_RATING] = (Box){ L.rate_x - 4, cy, rw + 8, COLS_H };
     L.list_y = HDR_H + SUB_H + COLS_H + 2;
     L.list_rows = (H - L.foot - L.list_y) / ROW_H;
     if (L.list_rows < 1) L.list_rows = 1;
@@ -1002,13 +1034,6 @@ static void draw_header(void) {
     ui_fill(cx - 3, y0 + 3, 6, 5, pc);                  /* body */
     ui_fill(cx - 6, y0 + 8, 12, 2, pc);                 /* collar */
     ui_fill(cx, y0 + 10, 1, 5, pc);                     /* needle */
-}
-
-static void badge(int x, int y, int k, int filled) {
-    UiCol dc = C_(k ? UC_DECK_B : UC_DECK_A);
-    char s[2] = { (char)('A' + k), 0 };
-    if (filled) { ui_fill(x, y, 18, 18, dc); ui_text(1, 13, x + 9 - ui_text_w(1, 13, s) / 2, y + 1, C_(UC_BG), s); }
-    else { ui_frame(x, y, 18, 18, dc); ui_text(1, 13, x + 9 - ui_text_w(1, 13, s) / 2, y + 1, dc, s); }
 }
 
 static void fmt_len(char *b, size_t n, double s) { snprintf(b, n, "%d:%02d", (int)(s / 60), (int)s % 60); }
@@ -1123,12 +1148,12 @@ static void draw_songs(void) {
     ui_text_fit(1, 13, nx, HDR_H + 3, L.W - 26 - cw - nx, text, name);
     /* column labels: click to sort; the sorted one is brighter, with an arrow */
     int cy = HDR_H + SUB_H;
-    static const char *LBL[NSORT] = { "", "ARTIST", "TITLE", "BPM", "KEY", "TIME" };
+    static const char *LBL[NSORT] = { "", "ARTIST", "TITLE", "BPM", "KEY", "TIME", "RATING" };
     for (int c = 1; c < NSORT; c++) {
         if (!L.hdr[c].w) continue;
-        int on = g_set.helper_sort == c, right = c >= SORT_BPM;
+        int on = g_set.helper_sort == c, right = c >= SORT_BPM && c != SORT_RATING;
         int xr = c == SORT_BPM ? L.bpm_r : c == SORT_KEY ? L.key_r : L.time_r;
-        int lx = c == SORT_ARTIST ? L.art_x : c == SORT_TITLE ? L.tit_x : xr - (int)ui_text_w(on, 13, LBL[c]) - (on ? 10 : 0);
+        int lx = c == SORT_ARTIST ? L.art_x : c == SORT_TITLE ? L.tit_x : c == SORT_RATING ? L.rate_x : xr - (int)ui_text_w(on, 13, LBL[c]) - (on ? 10 : 0);
         ui_text(on, 13, lx, cy + 2, on ? text : faint, LBL[c]);
         if (on) {
             int ax = right ? xr - 4 : lx + (int)ui_text_w(1, 13, LBL[c]) + 7;
@@ -1166,15 +1191,16 @@ static void draw_songs(void) {
         int ty = y + 4;
         if (e->kind == LIB_UP) {                       /* an arrow pointing up */
             UiCol ic = sel ? text : dim;
-            for (int k = 0; k < 7; k++) ui_fill(x0 + 35 - k, y + 6 + k, 2 * k + 1, 1, ic);
-            ui_fill(x0 + 33, y + 13, 5, 7, ic);
-            float w = ui_text(1, 15, L.art_x, ty, text, e->title);
-            ui_text_fit(0, 13, L.art_x + w + 12, ty + 2, L.W - 22 - (L.art_x + w + 12), faint, e->artist);
+            int ax = L.art_x + 9, tx = L.art_x + 26;   /* icon, then the name (no deck column any more) */
+            for (int k = 0; k < 7; k++) ui_fill(ax - k, y + 6 + k, 2 * k + 1, 1, ic);
+            ui_fill(ax - 2, y + 13, 5, 7, ic);
+            float w = ui_text(1, 15, tx, ty, text, e->title);
+            ui_text_fit(0, 13, tx + w + 12, ty + 2, L.W - 22 - (tx + w + 12), faint, e->artist);
             continue;
         }
         if (e->kind == LIB_DIR) {                      /* a folder */
-            folder_icon(x0 + 27, y + 7, sel ? text : dim, sel ? C_(UC_SEL) : bg);
-            ui_text_fit(0, 15, L.art_x, ty, L.W - 22 - L.art_x, text, e->title);
+            folder_icon(L.art_x, y + 7, sel ? text : dim, sel ? C_(UC_SEL) : bg);
+            ui_text_fit(0, 15, L.art_x + 26, ty, L.W - 22 - (L.art_x + 26), text, e->title);
             continue;
         }
         if (e->missing) {                             /* not on disk: dimmed, marked, no load buttons */
@@ -1186,15 +1212,9 @@ static void draw_songs(void) {
             if (L.show_time && e->duration > 0) { fmt_len(b, sizeof b, e->duration); rtext(0, 13, L.time_r, ty + 2, faint, b); }
             continue;
         }
-        int played = nowplaying_was_played(e->path);
-        if (played) ui_fill(x0 + 6, y + ROW_H / 2 - 3, 6, 6, C_(UC_GOOD));
-        for (int k = 0; k < 2; k++) {                  /* on a deck: filled; on the selected row: load buttons */
-            const Deck *d = &g_eng.deck[k];
-            int loaded = d->track && path_same(d->track->path, e->path);
-            if (loaded || sel) badge(x0 + 16 + k * 21, y + 3, k, loaded);
-        }
-        UiCol tc = played && !sel ? dim : text;
-        ui_text_fit(0, 15, L.art_x, ty, L.art_w, sel ? text : dim, e->artist[0] ? e->artist : "-");
+        int played = nowplaying_was_played(e->path) && !sel;   /* played this session (15 s on air): greyed names */
+        UiCol tc = played ? faint : text;
+        ui_text_fit(0, 15, L.art_x, ty, L.art_w, sel ? text : played ? faint : dim, e->artist[0] ? e->artist : "-");
         ui_text_fit(0, 15, L.tit_x, ty, L.tit_w, tc, e->title);
         if (L.show_bpm) {
             if (e->state == 1) { snprintf(b, sizeof b, "%.1f", e->bpm); rtext(1, 15, L.bpm_r, ty, tc, b); }
@@ -1210,6 +1230,13 @@ static void draw_songs(void) {
             else if (e->key_id || e->key[0]) rtext(0, 13, L.key_r, ty + 2, dim, entry_key(e));
         }
         if (L.show_time && e->duration > 0) { fmt_len(b, sizeof b, e->duration); rtext(0, 13, L.time_r, ty + 2, dim, b); }
+        Rating rt;
+        if (L.show_rate && ratings_find(e->artist, e->title, &rt) && rt.votes > 0) {   /* unrated: blank */
+            float w = ui_stars(L.rate_x, y + (ROW_H - STAR_H) / 2 - 1, STAR_H, rt.halves, sel ? dim : line);
+            if (rt.certified) ui_fill(L.rate_x + 1, y + (ROW_H + STAR_H) / 2 + 1, (int)w - 2, 1, (UiCol){ 245, 184, 46, 255 });   /* certified: a thin gold line */
+            snprintf(b, sizeof b, "%d", rt.votes > 999 ? 999 : rt.votes);
+            ui_text(0, 13, L.rate_x + w + 5, ty + 2, faint, b);
+        }
     }
     if (g_lib.mu) SDL_UnlockMutex(g_lib.mu);
     if (g_nrows > rows) {                              /* scrollbar */
@@ -1224,8 +1251,8 @@ static void draw_songs(void) {
         int fy = L.H - L.foot;
         ui_fill(0, fy, L.W, L.foot, panel);
         ui_text_fit(0, 13, 8, fy + 2, L.W - 16, faint, g_lib.src == LIBSRC_LIST
-            ? "A / B: load  \xC2\xB7  drag onto a crate  \xC2\xB7  right-click: menu  \xC2\xB7  Del: remove from crate  \xC2\xB7  Backspace: folders  \xC2\xB7  F3: decks"
-            : "click: select  \xC2\xB7  A / B: load  \xC2\xB7  drag onto a crate  \xC2\xB7  right-click: menu  \xC2\xB7  Enter: open folder  \xC2\xB7  F3: decks");
+            ? "drag onto a crate  \xC2\xB7  right-click: menu  \xC2\xB7  Del: remove from crate  \xC2\xB7  Backspace: folders  \xC2\xB7  F3: decks"
+            : "click: select  \xC2\xB7  drag onto a crate  \xC2\xB7  right-click: menu  \xC2\xB7  Enter: open folder  \xC2\xB7  F3: decks");
     }
 }
 
@@ -1440,6 +1467,11 @@ void helper_frame(double now) {
 void helper_poll(double now) {
     if (!helper_exists() || g_view != 0) return;
     if (g_rows_gen == g_lib.gen) resort(now);
+    if (g_rows_rgen != ratings_gen()) {               /* new ratings: new stars, and a rating sort again */
+        if (g_set.helper_sort == SORT_RATING && g_rows_gen == g_lib.gen) sort_rows();   /* stale rows: rows_update() sorts them later */
+        else g_rows_rgen = ratings_gen();
+        touch();
+    }
 }
 
 /* ---- input --------------------------------------------------------------------------- */
@@ -1617,10 +1649,6 @@ static void list_click(int x, int y, int clicks) {
         g_anchor = g_rows[a];
         g_ui.sel = i; g_mark_sel = i;
         touch(); return;
-    }
-    if (clicks == 1 && i == g_ui.sel && e->kind == LIB_TRACK && !e->missing) {   /* already selected before this click */
-        for (int k = 0; k < 2; k++)                   /* the A / B load buttons of the selected row */
-            if (x >= L.x0 + 16 + k * 21 && x < L.x0 + 16 + k * 21 + 18) { browse_load(k); touch(); return; }
     }
     if (marked(i) && g_nmark > 1) {                   /* pressed on a marked row: it may be dragged; a plain click collapses on release */
         g_drag.collapse = i;
@@ -1845,9 +1873,9 @@ void helper_log(void) {
     layout(W, H);
     rows_update(); marks_check();
     const char *st = g_ui.sel >= 0 && g_ui.sel < g_lib.n ? g_lib.e[g_ui.sel].title : "-";
-    od2_log("hlog: %s, %s view, %dx%d, top %d, filter \"%s\", sel %d (%s), rows %d, scroll %d, columns%s%s%s, pads %d cols, bank %d",
+    od2_log("hlog: %s, %s view, %dx%d, top %d, filter \"%s\", sel %d (%s), rows %d, scroll %d, columns%s%s%s%s, pads %d cols, bank %d",
             !helper_exists() ? "no helper" : g_vis ? "visible" : "hidden", g_view ? "samples" : "songs", W, H, g_top,
-            g_filter, g_ui.sel, st, g_nrows, g_scroll, L.show_bpm ? " bpm" : "", L.show_key ? " key" : "", L.show_time ? " time" : "",
+            g_filter, g_ui.sel, st, g_nrows, g_scroll, L.show_bpm ? " bpm" : "", L.show_key ? " key" : "", L.show_time ? " time" : "", L.show_rate ? " rating" : "",
             L.pcols, g_smp_bank + 1);
     od2_log("hlog: source %s \"%s\", sort %s%s, marked %d, sidebar %s (%d px), menu %s%s, dropdown %s, edit %d \"%s\", ask %d",
             g_lib.src == LIBSRC_LIST ? "crate" : "folder", src_key(), SORT_NAMES[g_set.helper_sort < NSORT ? g_set.helper_sort : 0],

@@ -1,6 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
-/* Modified for Red Wave by Aika, 2026 (see CHANGES-REDWAVE.md) */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Drawing: the 720x720 two-deck screen and the browser.
  *
  *   0  .. 74   deck A header      title, artist, pills, time, BPM, tempo
@@ -11,10 +11,11 @@
  *   492.. 524  deck B overview
  *   526.. 600  deck B header
  *   604.. 720  mixer              volumes, VU, filters, crossfader
- * Red Wave: no hint bar under the decks (it was 676 .. 720 in decks4all);
+ * Redwave: no hint bar under the decks (it was 676 .. 720 in decks4all);
  * the waveforms got its height. BROWSE, Settings and the editor keep theirs.
  */
 #include "od2.h"
+#include "plat.h"
 #include "../third_party/stb_truetype.h"
 #include <math.h>
 #include <stdarg.h>
@@ -61,22 +62,22 @@ static const Skin SKINS[NSKINS] = {
     { C(250,240,244), C(255,250,252), C(236,204,220), C(52,18,40), C(128,84,108), C(196,156,178),
       { C(226,46,134), C(132,84,214) }, C(150,18,88), C(236,82,152), C(176,126,232),
       C(236,96,40), C(204,136,0), C(214,28,92), C(18,150,92), C(206,36,112), C(250,212,230), C(0,140,150) },
-    /* RED WAVE (Red Wave): black and red like the logo -- crimson deck A, foam-white deck B,
+    /* REDWAVE (Redwave): black and red like the logo -- crimson deck A, foam-white deck B,
      * deep red / red / foam waveform */
     { C(4,3,4), C(16,10,12), C(58,24,30), C(246,239,230), C(176,138,140), C(98,62,68),
       { C(232,44,68), C(244,232,220) }, C(142,16,32), C(232,44,68), C(255,226,214),
       C(255,107,107), C(255,196,90), C(255,40,64), C(90,210,130), C(232,44,68), C(64,16,26), C(255,150,120) },
-    /* MIDNIGHT (Red Wave): deep ink blue, ice-blue and violet decks, navy / sky / white waveform */
+    /* MIDNIGHT (Redwave): deep ink blue, ice-blue and violet decks, navy / sky / white waveform */
     { C(4,6,14), C(12,16,30), C(34,44,72), C(232,238,250), C(140,152,186), C(74,84,118),
       { C(80,170,255), C(176,120,255) }, C(36,72,200), C(90,180,255), C(236,244,255),
       C(255,150,60), C(255,214,90), C(255,70,90), C(70,220,160), C(240,70,100), C(28,40,80), C(90,230,220) },
-    /* GRAPHITE (Red Wave): neutral soft charcoal for long sets, muted gold and steel decks */
+    /* GRAPHITE (Redwave): neutral soft charcoal for long sets, muted gold and steel decks */
     { C(18,18,20), C(28,28,31), C(56,56,62), C(228,228,232), C(150,150,158), C(92,92,100),
       { C(236,190,90), C(130,180,220) }, C(110,110,122), C(200,170,110), C(236,236,240),
       C(236,150,70), C(230,210,120), C(220,80,70), C(110,200,120), C(220,80,80), C(54,54,64), C(120,200,200) },
 };
 #undef C
-const char *SKIN_NAMES[NSKINS] = { "CLASSIC", "NEON", "DAYLIGHT", "CANDY", "RETRO", "BOOTH", "SAKURA", "RED WAVE", "MIDNIGHT", "GRAPHITE" };
+const char *SKIN_NAMES[NSKINS] = { "CLASSIC", "NEON", "DAYLIGHT", "CANDY", "RETRO", "BOOTH", "SAKURA", "REDWAVE", "MIDNIGHT", "GRAPHITE" };
 static Col BG, PANEL, LINE, TEXT, DIM, FAINT, DECKC[2], W_LOW, W_MID, W_HIGH, CUEC, LOOPC, BARC, GOOD, MTC, SELC, HPFC;
 static int g_skin = -1, g_skin_gen;
 
@@ -106,6 +107,43 @@ static void tri(float x0, float y0, float x1, float y1, float x2, float y2, Col 
         { { x2, y2 }, { c.r, c.g, c.b, c.a }, { 0, 0 } },
     };
     SDL_RenderGeometry(R, NULL, v, 3, NULL, 0);
+}
+
+/* ---- rating stars (drawn: the bundled fonts have no star) ---------------- */
+/* one five-point star around cx, cy (outer radius r), as a fan of ten triangles;
+ * part 0 the whole star, 1 only its left half (the triangles left of the axis) */
+static void star_poly(float cx, float cy, float r, Col c, int part) {
+    static float ux[10], uy[10]; static int init;
+    if (!init) {
+        for (int k = 0; k < 10; k++) {
+            double a = -M_PI / 2 + k * M_PI / 5, rr = k & 1 ? 0.45 : 1.0;
+            ux[k] = (float)(rr * cos(a)); uy[k] = (float)(rr * sin(a));
+        }
+        init = 1;
+    }
+    SDL_Vertex v[30]; int n = 0;
+    SDL_Color sc = { c.r, c.g, c.b, c.a };
+    for (int k = part ? 5 : 0; k < 10; k++) {
+        int k2 = (k + 1) % 10;
+        v[n++] = (SDL_Vertex){ { cx, cy }, sc, { 0, 0 } };
+        v[n++] = (SDL_Vertex){ { cx + ux[k] * r, cy + uy[k] * r }, sc, { 0, 0 } };
+        v[n++] = (SDL_Vertex){ { cx + ux[k2] * r, cy + uy[k2] * r }, sc, { 0, 0 } };
+    }
+    SDL_RenderGeometry(R, NULL, v, n, NULL, 0);
+}
+static const Col STAR_ON = { 245, 184, 46, 255 };   /* gold on every skin */
+/* five stars from x (left edge), each h px across, halves of ten filled; a soft edge
+ * (a slightly larger, faint star first) keeps them round at small sizes. Returns the width. */
+static float stars(float x, float y, float h, int halves, Col on, Col off) {
+    float step = h + 2, r = h / 2;
+    for (int s = 0; s < 5; s++) {
+        float cx = x + s * step + r, cy = y + r + 0.5f;
+        int fill = halves - 2 * s;                     /* 2 full, 1 half, <= 0 empty */
+        Col o = off; o.a = 70; star_poly(cx, cy, r + 0.8f, fill > 0 ? (Col){ on.r, on.g, on.b, 70 } : o, 0);
+        star_poly(cx, cy, r, fill >= 2 ? on : off, 0);
+        if (fill == 1) star_poly(cx, cy, r, on, 1);
+    }
+    return 5 * step - 2;
 }
 
 /* ---- fonts ------------------------------------------------------------- */
@@ -191,7 +229,7 @@ SDL_Texture *ui_atlas_create(SDL_Renderer *r) {
 int ui_init(SDL_Renderer *r) {
     R = r;
     g_ring = SCREEN_W * 2 + 3 <= 2048 ? 2048 : RING_MAX;
-    g_wave_h = (SCREEN_H - 374) / 2;                 /* Red Wave: the 46 px of the deck hint bar go to the waveforms */
+    g_wave_h = (SCREEN_H - 374) / 2;                 /* Redwave: the 46 px of the deck hint bar go to the waveforms */
     g_edwave_h = 270 + (SCREEN_H - 720);
     g_dw = (SCREEN_W - 36) / 3;
     if (g_ui.zoom <= 0) g_ui.zoom = 6.f;
@@ -502,7 +540,6 @@ static void draw_header(const Deck *d, int y0) {
     int st = atomic_load(&((Track *)t)->decode_state);
     const Deck *other = &g_eng.deck[!d->id];
     if (g_eng.pfl[d->id]) px += pill(px, py, "HP CUE", LOOPC, BG);
-    if (d->play_wait) px += pill(px, py, "WAIT BEAT", (SDL_GetTicks() / 150) & 1 ? dc : LINE, (SDL_GetTicks() / 150) & 1 ? BG : TEXT);
     if (d->sync) px += pill(px, py, "SYNC", dc, BG);
     else if (other->sync && deck_has_grid(d)) px += pill(px, py, "MASTER", LINE, TEXT);
     if (d->keylock) px += pill(px, py, "MT", MTC, TEXT);
@@ -840,6 +877,31 @@ static void draw_mixer(int y0) {
     int kx = xx + (int)(g_eng.xfade * xw);
     col(TEXT); fill(kx - 9, xy - 16, 18, 32);
     col(BG); fill(kx - 1, xy - 12, 2, 24);
+    /* Beat FX: one quiet line under the crossfader -- a light, effect, beat, target deck(s).
+     * Off: dim; on: lit; off with an echo / reverb tail still ringing: the light outlined in colour */
+    {
+        int on = g_eng.bfx_on, tail = !on && (fx_beat_busy(&g_eng.deck[0].bfx) || fx_beat_busy(&g_eng.deck[1].bfx));
+        int rt = g_eng.bfx_route & 3; if (!rt) rt = 3;
+        const char *lab = "BEAT FX", *ef = FX_SHORT[g_eng.bfx_type], *bt = BFX_BEAT_NAMES[g_eng.bfx_beat];
+        const int px = 13, gap = 8, by = y0 + 84;
+        float wl = text_w(F_SEMI, px, lab), we = text_w(F_BOLD, px, ef), wb = text_w(F_SEMI, px, bt);
+        float wa = text_w(F_BOLD, px, "A"), wp = text_w(F_SEMI, px, "+"), wB = text_w(F_BOLD, px, "B");
+        float wr = rt == 3 ? wa + wp + wB : rt == 1 ? wa : wB;
+        float tw = 10 + gap + wl + gap + we + gap + wb + gap + wr;
+        float x = SCREEN_W / 2.f - tw / 2;
+        int lit = on || tail;                         /* a ringing tail reads as live too */
+        Col lc = lit ? LOOPC : DIM, vc = lit ? TEXT : DIM;
+        if (on) { col(LOOPC); fill((int)x, by + 3, 10, 10); }
+        else { col(tail ? LOOPC : DIM); frame((int)x, by + 3, 10, 10); if (!tail) frame((int)x + 1, by + 4, 8, 8); }
+        x += 10 + gap;
+        text(F_SEMI, px, x, by, lc, lab); x += wl + gap;
+        text(F_BOLD, px, x, by, vc, ef); x += we + gap;
+        text(F_SEMI, px, x, by, vc, bt); x += wb + gap;
+        Col ca = lit ? DECKC[0] : DIM, cb = lit ? DECKC[1] : DIM;
+        if (rt & 1) { text(F_BOLD, px, x, by, ca, "A"); x += wa; }
+        if (rt == 3) { text(F_SEMI, px, x, by, vc, "+"); x += wp; }
+        if (rt & 2) text(F_BOLD, px, x, by, cb, "B");
+    }
     /* load / diagnostics */
     if (g_set.show_stats) {
         snprintf(b, sizeof b, "DSP %d%%  %d Hz  %.0f fps", (int)(g_eng.cb_load * 100), g_eng.rate, g_ui.fps);
@@ -1000,6 +1062,9 @@ static void draw_hints(int y0) {
     } else if (g_ui.settings && g_ui.sub == 3) {
         t1 = "@UP / @DOWN scroll";
         t2 = "@B back    @SELECT + @START quit";
+    } else if (g_ui.settings && g_ui.sub == 4) {
+        t1 = "@UP / @DOWN choose    @LEFT / @RIGHT change (applies at once)";
+        t2 = "@B back (saves)    @SELECT + @START quit";
     } else if (g_ui.settings && g_ui.sub == 2) {
         t1 = "@UP / @DOWN choose    @LEFT / @RIGHT change (applies at once)";
         t2 = "@B back (saves)    @SELECT + @START quit";
@@ -1061,6 +1126,10 @@ static void draw_browser(void) {
         return;
     }
     const int row_h = 50, top = 54, rows = (SCREEN_H - 44 - top) / row_h;
+    /* ratings (ratings_file): five stars left of the BPM; the titles give up the room, so only from 600 px */
+    const int rate_on = ratings_on() && SCREEN_W >= 600, star_h = 13, star_r = SCREEN_W - 112;
+    const int tx = 20;                                  /* tracks: no deck-marker column (Redwave) */
+    const int tw = SCREEN_W - 200 - (rate_on ? 57 : 0) + (62 - tx);
     if (g_ui.sel < 0) g_ui.sel = 0;
     if (g_ui.sel >= g_lib.n) g_ui.sel = g_lib.n - 1;
     if (g_ui.sel < g_ui.scroll) g_ui.scroll = g_ui.sel;
@@ -1086,24 +1155,22 @@ static void draw_browser(void) {
             continue;
         }
         if (e->missing) {                                /* a crate's track that is not on disk */
-            text_fit(F_SEMI, 20, 62, y + 4, SCREEN_W - 200, FAINT, e->title);
-            text_fit(F_SEMI, 15, 62, y + 28, SCREEN_W - 200, FAINT, e->artist);
+            text_fit(F_SEMI, 20, tx, y + 4, SCREEN_W - 200, FAINT, e->title);
+            text_fit(F_SEMI, 15, tx, y + 28, SCREEN_W - 200, FAINT, e->artist);
             text_r(F_BOLD, 15, SCREEN_W - 20, y + 8, CUEC, "MISSING");
             continue;
         }
-        /* loaded markers */
-        for (int k = 0; k < 2; k++) {
-            const Deck *d = &g_eng.deck[k];
-            if (d->track && path_same(d->track->path, e->path)) {
-                int bx = 10 + k * 24;
-                col(DECKC[k]); fill(bx, y + 13, 20, 22);
-                char L[2] = { (char)('A' + k), 0 };
-                text_c(F_BOLD, 17, bx + 10, y + 14, BG, L);
-            }
+        /* played this session (15 s on air): greyed names instead of a marker */
+        int played = nowplaying_was_played(e->path) && i != g_ui.sel;
+        text_fit(F_SEMI, 20, tx, y + 4, tw, played ? FAINT : TEXT, e->title);
+        text_fit(F_SEMI, 15, tx, y + 28, SCREEN_W - 200 + (62 - tx), played ? FAINT : DIM, e->artist);
+        Rating rt;
+        if (rate_on && ratings_find(e->artist, e->title, &rt) && rt.votes > 0) {   /* unrated: no stars at all */
+            float sx = star_r - ui_stars_w(star_h);
+            stars(sx, y + 9, star_h, rt.halves, STAR_ON, i == g_ui.sel ? DIM : LINE);
+            if (rt.certified) { col(STAR_ON); fill((int)sx + 1, y + 26, (int)ui_stars_w(star_h) - 2, 1); }   /* certified: a thin gold line under them */
         }
-        text_fit(F_SEMI, 20, 62, y + 4, SCREEN_W - 200, TEXT, e->title);
-        text_fit(F_SEMI, 15, 62, y + 28, SCREEN_W - 200, DIM, e->artist);
-        if (e->state == 1) { snprintf(b, sizeof b, "%.2f", e->bpm); text_r(F_BOLD, 24, SCREEN_W - 20, y + 4, TEXT, b); }
+        if (e->state == 1) { snprintf(b, sizeof b, "%.2f", e->bpm); text_r(F_BOLD, 24, SCREEN_W - 20, y + 4, played ? FAINT : TEXT, b); }
         else if (e->state == 0) text_r(F_SEMI, 17, SCREEN_W - 20, y + 8, FAINT, "\xE2\x80\xA6");
         else text_r(F_SEMI, 15, SCREEN_W - 20, y + 8, FAINT, "no tempo");
         if (e->duration > 0) {
@@ -1370,6 +1437,7 @@ static void draw_mapping(void) {
         }
         int dk = action_deck(a);
         if (dk >= 0) { col(DECKC[dk]); fill(10, y + 9, 4, row_h - 21); }
+        else if (a >= ACT_BFX_NEXT) { col(LOOPC); fill(10, y + 9, 4, row_h - 21); }   /* the Beat FX group */
         text_fit(F_SEMI, 17, 22, ty, SCREEN_W - 390, sel ? TEXT : DIM, action_name(a));
         int l, bt;
         if (action_continuous(a)) snprintf(pb, sizeof pb, "MIDI only");
@@ -1527,10 +1595,58 @@ static void draw_credits(void) {
     draw_hints(SCREEN_H - 44);
 }
 
+/* Settings > Effects: the filter knob / stick FX of each deck, and the Beat FX unit */
+static void draw_effects(void) {
+    char b[160];
+    col(BG); fill(0, 0, SCREEN_W, SCREEN_H);
+    col(PANEL); fill(0, 0, SCREEN_W, 50);
+    text(F_BOLD, 24, 14, 10, TEXT, "EFFECTS");
+    const int desk = plat_desktop();                 /* desktop: filter knobs; handheld: the sticks */
+    /* two groups with a small heading each; rows shrink on short screens */
+    const int top = 56, head = 26, avail = (SCREEN_H - 44 - 8 - 96 - top - 2 * head) / NEFFECTS;
+    const int row_h = avail < 46 ? (avail < 34 ? 34 : avail) : 46;
+    int y = top;
+    for (int i = 0; i < NEFFECTS; i++) {
+        if (i == 0 || i == 4) {
+            text(F_SEMI, 15, 22, y + 5, DIM, i == 0 ? (desk ? "FILTER KNOBS (CFX)  \xC2\xB7  two effects per knob, centre = off" : "STICK FX  \xC2\xB7  stick up / down")
+                                                     : "BEAT FX  \xC2\xB7  one unit for deck A, B or both (the channel switch)");
+            y += head;
+        }
+        int sel = i == g_ui.sub_sel;
+        if (sel) { col(SELC); fill(0, y, SCREEN_W, row_h - 3); col(TEXT); fill(0, y, 4, row_h - 3); }
+        else { col(PANEL); fill(0, y + row_h - 3, SCREEN_W, 1); }
+        if (i < 4) { col(DECKC[i / 2]); fill(10, y + 9, 4, row_h - 21); }
+        else { col(LOOPC); fill(10, y + 9, 4, row_h - 21); }
+        int ty = y + (row_h - 3 - 24) / 2;
+        text(F_SEMI, 20, 22, ty, sel ? TEXT : DIM, effects_row_name(i));
+        effects_row_value(i, b, sizeof b);
+        float vw = text_w(F_BOLD, 20, b);
+        int vx = SCREEN_W - 50;
+        text_r(F_BOLD, 20, vx, ty, sel ? (i < 4 ? DECKC[i / 2] : LOOPC) : TEXT, b);
+        if (sel) { text(F_BOLD, 20, vx - vw - 26, ty, DIM, "<"); text(F_BOLD, 20, vx + 14, ty, DIM, ">"); }
+        y += row_h;
+    }
+    /* how the Beat FX section works */
+    y += 8;
+    int ph = SCREEN_H - 44 - y - 8; if (ph > 4 * 21 + 14) ph = 4 * 21 + 14;
+    if (ph > 40) {
+        col(PANEL); fill(8, y, SCREEN_W - 16, ph);
+        static const char *L[4] = {
+            "FX SELECT next effect (SHIFT: previous)  \xC2\xB7  BEAT LEFT / RIGHT 1/4 .. 4 beats",
+            "LEVEL / DEPTH wet / dry  \xC2\xB7  ON / OFF  \xC2\xB7  SHIFT + ON / OFF: RELEASE FX (no tail)",
+            "Echo and reverb ring out after OFF while tails are ON.",
+            "Start values apply at start; changing one here also sets the unit now.",
+        };
+        for (int k = 0; k < 4 && 8 + k * 21 + 18 < ph; k++) text_fit(F_SEMI, 15, 20, y + 8 + k * 21, SCREEN_W - 40, k < 2 ? TEXT : DIM, L[k]);
+    }
+    draw_hints(SCREEN_H - 44);
+}
+
 static void draw_settings(void) {
     if (g_ui.sub == 1) { draw_mapping(); return; }
     if (g_ui.sub == 2) { draw_audio(); return; }
     if (g_ui.sub == 3) { draw_credits(); return; }
+    if (g_ui.sub == 4) { draw_effects(); return; }
     col(BG); fill(0, 0, SCREEN_W, SCREEN_H);
     col(PANEL); fill(0, 0, SCREEN_W, 50);
     text(F_BOLD, 24, 14, 10, TEXT, "SETTINGS");
@@ -1549,15 +1665,11 @@ static void draw_settings(void) {
         int y = top + r * row_h, sel = i == g_ui.set_sel;
         if (sel) { col(SELC); fill(0, y, SCREEN_W, row_h - 3); col(TEXT); fill(0, y, 4, row_h - 3); }
         else { col(PANEL); fill(0, y + row_h - 3, SCREEN_W, 1); }
-        int fxrow = i >= 10 && i <= 13;
-        if (fxrow) {                                    /* FX rows: deck colour tab */
-            col(DECKC[(i - 10) / 2]); fill(10, y + 10, 4, row_h - 23);
-        }
         int ty = y + (row_h - 3 - 24) / 2;
         text(F_SEMI, 20, 22, ty, sel ? TEXT : DIM, settings_name(i));
         settings_value(i, b, sizeof b);
         float vw = text_w(F_BOLD, 20, b);
-        Col vc = sel ? DECKC[fxrow ? (i - 10) / 2 : 0] : TEXT;
+        Col vc = sel ? DECKC[0] : TEXT;
         int vx = SCREEN_W - 50;
         text_r(F_BOLD, 20, vx, ty, vc, b);
         if (sel) { text(F_BOLD, 20, vx - vw - 26, ty, DIM, "<"); text(F_BOLD, 20, vx + 14, ty, DIM, ">"); }
@@ -1567,7 +1679,7 @@ static void draw_settings(void) {
             for (int k = 0; k < 5; k++) { col(sw[k]); fill(300 + k * 22, y + 14, 18, 18); col(LINE); frame(300 + k * 22, y + 14, 18, 18); }
         }
         if (i == 9) draw_curve(300, y + 5, 110, row_h - 12, g_set.xcurve);
-        if (i == SET_MAPPING || i == SET_AUDIO || i == SET_CREDITS) { col(LINE); fill(10, y + 10, 4, row_h - 23); }
+        if (i == SET_EFFECTS || i == SET_MAPPING || i == SET_AUDIO || i == SET_CREDITS) { col(LINE); fill(10, y + 10, 4, row_h - 23); }
     }
     /* scrollbar + position */
     if (NSETTINGS > rows) {
@@ -1658,4 +1770,6 @@ void  ui_text_fit(int bold, int px, float x, float y, float maxw, UiCol c, const
     if (maxw > 4) text_fit(bold ? F_BOLD : F_SEMI, px, x, y, maxw, c, s);
 }
 void  ui_text_flush(void) { text_flush(); }
+float ui_stars(float x, float y, float h, int halves, UiCol off) { Col o = { off.r, off.g, off.b, off.a }; return stars(x, y, h, halves, STAR_ON, o); }
+float ui_stars_w(float h) { return 5 * (h + 2) - 2; }
 int   ui_skin_gen(void) { return g_skin_gen; }

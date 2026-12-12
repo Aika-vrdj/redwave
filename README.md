@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="art/logo/redwave-wordmark-preview.svg" alt="Red Wave" width="480">
+  <img src="art/logo/redwave-wordmark-preview.svg" alt="Redwave" width="480">
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
 
 ---
 
-**Red Wave** is a lean, fast two-deck DJ player for streamers who DJ live with a
+**Redwave** is a lean, fast two-deck DJ player for streamers who DJ live with a
 controller. It plays your own music files, keeps the decks in sync and in key,
 works hand in hand with a Pioneer-style controller, and sends what is happening
 on the decks out to the rest of your stream setup, so overlays, lights and
@@ -22,55 +22,73 @@ avatars can follow the music.
 
 ### Built on decks4all by Kim Schultz
 
-Red Wave is a modified version of
+Redwave is a modified version of
 [decks4all](https://github.com/kimschultzdev/decks4all) by **Kim Schultz**, a
 lovely, lightweight two-deck player. All the hard parts (the decks, analysis,
 sync, effects) are Kim's work. We bent it towards live streaming.
 
-> **Red Wave is a modified version of [decks4all](https://github.com/kimschultzdev/decks4all)
+> **Redwave is a modified version of [decks4all](https://github.com/kimschultzdev/decks4all)
 > by Kim Schultz**, released under the same licence, the GNU General Public
 > License version 3 or later (GPL-3.0-or-later, see [`LICENSE`](LICENSE)).
 > Modified by Aika, 2026. What changed, and why, is in
 > [`CHANGES-REDWAVE.md`](CHANGES-REDWAVE.md); changed source files say so at the top.
 >
-> Not affiliated with or endorsed by the original author. Please report Red
-> Wave problems here (GitHub issues), not to Kim. Kim's original README is kept in
+> Not affiliated with or endorsed by the original author. Please report Redwave
+> problems here (GitHub issues), not to Kim. Kim's original README is kept in
 > [`docs/ORIGINAL-README.md`](docs/ORIGINAL-README.md).
 
 ## Screenshot
 
-![Red Wave decks](docs/screenshots/deck-redwave.png)
+![Redwave decks](docs/screenshots/deck-redwave.png)
 
 | Library window | Skins |
 |---|---|
 | ![Library window](docs/screenshots/library.png) | ![Skins](docs/screenshots/skins.png) |
 
+## What's new in 1.1.0
+
+- **Beat FX** for the DDJ-FLX4's BEAT FX section, and a Settings > Effects page
+- **Quantized PLAY** starts at once, lined up with the playing deck (with or without SYNC)
+- **Key lock** stays on the beat, and switches on / off without a click
+- **Jog release coast**: flick the platter and let go, and the record spins on
+- **Song names database** (`songs.tsv`, importable from Mixxx) for clean artist / title names
+- **Rating stars** in the library from a ratings file (for example your chat's votes)
+- Songs played this session show greyed; no more deck A / B column
+- Sampler volume in Settings
+
+All the details: [`CHANGES-REDWAVE.md`](CHANGES-REDWAVE.md).
+
 ## Features
 
 ### Mixing
 - Two decks playing MP3, FLAC, WAV and AIFF, with BPM and beat grid analysed once and cached
-- SYNC with phase lock, quantized cue, loops and beat jumps (including +-8 and +-16)
+- SYNC with phase lock, quantized cue, quantized PLAY, loops and beat jumps (including +-8 and +-16)
+- Key lock (tempo without pitch change) that stays exactly on the beat
 - RESET SYNC puts a deck back on the track's own BPM and key in one press
 - Hot cues (8 per deck, saved per track) and a beat grid editor
 - 3-band isolator EQ, stick FX (filters, echo, roll, reverb, gate and more), five crossfader curves
+- **Beat FX**: one tempo-synced effect unit (echo, reverb, roll, gate, crush, flanger, noise) on deck A, B or both, with echo and reverb tails
 - TRIM per deck, vinyl brake on stop
 
 ### Controller
 - Made for the **Pioneer DJ DDJ-FLX4**, and works with other MIDI controllers, gamepads and keyboard
-- Jog wheels: side nudge, top platter, touch and fast search
+- Jog wheels: side nudge, top platter with release coast, touch and fast search
 - Performance pads, with hot cue hold-to-preview
+- The **BEAT FX** section: FX SELECT, BEAT left / right, LEVEL / DEPTH, ON / OFF, RELEASE FX and the channel switch
 - Button lights, level meters and loop lights sent back to the controller
 - Tempo **+1 / -1 BPM** buttons and **soft takeover** on the tempo fader (no jumps after a reset)
 - MIDI learn for almost everything
 
 ### Library
 - Crates, with drag and drop, from the library window or straight from Explorer
-- Sort by artist, title, BPM, key or time
-- A **separate, resizable library window**, so you can pick the next track without covering the decks
-- One-time import of your **Mixxx** crates, playlists and keys
+- Sort by artist, title, BPM, key, time or rating
+- A **separate, resizable library window**, so you can pick the next track without covering the decks; songs played this session show greyed
+- **Clean song names** from `songs.tsv`, without touching your files
+- **Rating stars** (0-5) from a ratings file another program writes, updated within seconds
+- One-time import of your **Mixxx** crates, playlists, keys and song names
 
 ### Keys
-- Key from the file's tag, or detected by Red Wave itself
+- Key from the file's tag, or detected by Redwave itself
 - Camelot, musical or Open Key notation
 - **Key shift** of up to 12 semitones without changing the tempo
 - **Key sync** to bring a deck into the other deck's key
@@ -78,11 +96,11 @@ sync, effects) are Kim's work. We bent it towards live streaming.
 ### For streamers
 - **Now-playing JSON and history**: `nowplaying.json` shows both decks and the one on air, and `history.jsonl` logs every track that went on air
 - **loopMIDI feeds**: sends BPM, on-air deck, beat pulses, knob positions and sampler triggers over virtual MIDI ports (loopMIDI), so overlays, light shows and avatars can follow the music
-- **Sampler** with 4 banks of 16 one-shot pads, fired from the controller or the library window
+- **Sampler** with 4 banks of 16 one-shot pads, fired from the controller or the library window, with its own volume
 - Esc never quits, and the deck window remembers where it was, so every show starts the same
 
 ### Look
-- **10 skins**, including the new dark **RED WAVE** (black and red, like the logo), **MIDNIGHT** and **GRAPHITE**
+- **10 skins**, including the new dark **REDWAVE** (black and red, like the logo), **MIDNIGHT** and **GRAPHITE**
 
 ## Download
 
@@ -107,7 +125,7 @@ How to play, every control and the MIDI message table:
 
 ## Stream feeds
 
-With **Send stream feeds (loopMIDI)** on (Windows), Red Wave sends the deck
+With **Send stream feeds (loopMIDI)** on (Windows), Redwave sends the deck
 state to four [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html)
 ports. Create them in loopMIDI with these names (a name that contains them
 works too):
@@ -129,16 +147,16 @@ feed_port_hud = My HUD Port
 feed_port_lights = My Light Port
 ```
 
-Edit them while Red Wave is closed; an empty value means the default name.
+Edit them while Redwave is closed; an empty value means the default name.
 
 The messages are compatible with the Mixxx controller scripts that send the
-same messages, so the same overlays and lights work with either app. Red Wave
+same messages, so the same overlays and lights work with either app. Redwave
 only ever sends to these ports; it never takes them as a controller and never
 sends them controller lights, whatever they are called. The full message table is in
 [CONTROLS.md](port/decks4all/CONTROLS.md#send-stream-feeds-loopmidi-settings-windows).
 
 Have other loopMIDI ports of your own? List them in `settings.conf` (in the
-data folder, while Red Wave is closed) so they are never picked as the
+data folder, while Redwave is closed) so they are never picked as the
 controller and never get lights:
 
 ```
@@ -147,7 +165,7 @@ midi_ignore = My Lights;Drum Pads
 
 ## Build from source
 
-Red Wave is written in C11 on SDL2. On Windows, in an MSYS2 **UCRT64** shell:
+Redwave is written in C11 on SDL2. On Windows, in an MSYS2 **UCRT64** shell:
 
 ```sh
 pacman -S mingw-w64-ucrt-x86_64-gcc make zip
@@ -155,7 +173,7 @@ make fetch-sdl-windows        # once: the official SDL2 2.32.10 MinGW files
 make windows CC_WIN=gcc WINDRES=windres STRIP_WIN=strip
 ```
 
-This makes `build/win/redwave.exe` and `dist/redwave-1.0.1-Windows.zip`.
+This makes `build/win/redwave.exe` and `dist/redwave-1.1.0-Windows.zip`.
 
 Other platforms and the full details are in [`docs/BUILDING.md`](docs/BUILDING.md).
 How the code fits together is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -163,7 +181,7 @@ How the code fits together is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 ## What's different from decks4all
 
 - Now-playing feed, loopMIDI feeds and a 4-bank sampler for streaming
-- Full DDJ-FLX4 support: jog wheels, pads, lights, hot cue preview, +-1 BPM, tempo fader pickup
+- Full DDJ-FLX4 support: jog wheels, pads, lights, hot cue preview, +-1 BPM, tempo fader pickup, Beat FX
 - Library window with crates, sorting and Mixxx import, plus musical keys with key shift and key sync
 - Three new dark skins, and safety touches such as Esc never quitting
 
@@ -172,7 +190,7 @@ The whole list, with the reason behind each change, is in
 
 ## Credits and license
 
-**Red Wave is built on [decks4all](https://github.com/kimschultzdev/decks4all) by Kim Schultz.**
+**Redwave is built on [decks4all](https://github.com/kimschultzdev/decks4all) by Kim Schultz.**
 Copyright (C) 2026 Kim Schultz. Thank you, Kim.
 
 Third-party parts keep their own licenses (all GPL-compatible), listed in
@@ -185,10 +203,10 @@ Third-party parts keep their own licenses (all GPL-compatible), listed in
 
 Modified by Aika, 2026. Changed source files say so at the top.
 
-Red Wave is free software under the **GNU General Public License, version 3 or
+Redwave is free software under the **GNU General Public License, version 3 or
 later** (GPL-3.0-or-later). See [`LICENSE`](LICENSE). It comes with no warranty.
 
 Not affiliated with or endorsed by the original author.
-DDJ-FLX4 is a trademark of its owner; Red Wave is not affiliated with Pioneer DJ / AlphaTheta.
+DDJ-FLX4 is a trademark of its owner; Redwave is not affiliated with Pioneer DJ / AlphaTheta.
 
 Issues: use the GitHub issue tracker.
