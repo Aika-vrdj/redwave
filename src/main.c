@@ -1054,6 +1054,7 @@ static void run_cmd(const char *c) {
     else if (!strncmp(c, "learn=", 6)) { if (!strcmp(c + 6, "off")) mapping_midi_learn(-1); else if (!mapping_learn_key(c + 6)) od2_log("test: unknown action %s", c + 6); }   /* learn=off stops */
     else if (IS("mapsave")) mapping_save();
     else if (IS("ratings")) od2_log("ratings: %d loaded, %d matched library tracks (on request)", ratings_count(), ratings_matched());
+    else if (IS("handles")) od2_log("handles: %ld", plat_handle_count());   /* Windows: open handles (leak checks) */
     else if (IS("realwait")) SDL_Delay((Uint32)(v > 0 && v < 60000 ? v : 0));   /* real time passes (another program changes a file) */
     else if (IS("rlist")) {                            /* log the stars of the first library tracks: rlist=N */
         int shown = 0;

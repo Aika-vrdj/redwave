@@ -13,6 +13,48 @@ controller.
 For the details, see `docs/ARCHITECTURE.md` (how it works) and
 `port/decks4all/CONTROLS.md` (how to use it).
 
+## Unreleased
+
+### Library
+- **Music videos and other formats (Windows).** MP4 and M4A (AAC), AAC,
+  WMA, WebM, Opus and Ogg files now show in BROWSE and the helper, load on a
+  deck, play, and get BPM, key, waveform and length like MP3s. They are
+  decoded by Windows' own Media Foundation, so nothing extra ships with
+  Redwave. A video file gives its first sound track only; its picture is
+  never decoded, so a 4-minute video loads in under a second. WebM / Opus /
+  Ogg need Windows' Web Media Extensions; without them the log says so and
+  the deck stays empty. An MP3 / WAV / FLAC the built-in decoders cannot read
+  (an AAC file with the wrong extension, say) is tried with Windows'
+  decoders too.
+  *Why:* a library built for Mixxx has hundreds of music videos and M4A /
+  WebM files that Redwave listed as nothing or could not open.
+- **The beat grid starts in the right place in M4A files.** AAC encoders put
+  about 46 ms of priming in front of the music; the file says how much, and
+  Redwave now drops it (Windows' decoder keeps it), so M4A tracks start on
+  the same sample as in other players. *Why:* those 46 ms would put the grid
+  and hot cues late.
+- The log names the reason when a file cannot be decoded (`load: cannot
+  decode FILE (why)`, and `library: cannot decode ...` for the background
+  analysis). A file that is not audio or video at all never reaches Windows'
+  decoders, and one that failed is not tried again every time you open its
+  folder (until the file changes).
+- **5.1 and other surround files keep their centre.** Concert videos in 5.1
+  (and multichannel WAV / FLAC) are folded to stereo with the usual downmix:
+  centre and surrounds at -3 dB into left and right, scaled so it cannot
+  clip. Before, only the front left and right were heard, so vocals on the
+  centre channel were missing. Mono and stereo files play exactly as before.
+- A stream that changes format part-way (rare: some joined AAC files) stops
+  at that point with a log line instead of playing at the wrong speed.
+
+### Known limits
+- The surround downmix goes by the number of channels and the usual channel
+  order; it does not read a file's channel mask yet, so a file with an
+  unusual layout (for example 4 channels that are L R C LFE) is folded as if
+  it had the usual one.
+- The downmix is scaled so it cannot clip, so a 5.1 file whose sound is only
+  in the front left and right plays about 7.7 dB quieter than the same mix in
+  stereo.
+
 ## Redwave 1.1.0 (2026-12-12)
 
 The app is now called **Redwave** (one word) wherever you read its name:

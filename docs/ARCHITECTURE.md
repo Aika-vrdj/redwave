@@ -45,7 +45,8 @@ working. Please use it for new internal names too.
 | `src/plat.c`, `src/plat.h` | everything per operating system: folders, safe file replace, thread priority, desktop/handheld mode, MIDI backends |
 | `src/engine.c` | the audio engine: SDL audio callback, decks, sync PLL, quantized play, key lock (WSOLA, NEON on ARM), 3-band EQ, filters, crossfader, headphone cue, output routing |
 | `src/fx.c` | the stick FX (filters, echo, roll, reverb, gate, crush, flanger, noise), and the Beat FX unit with its controls |
-| `src/track.c` | decoding (dr_mp3 / dr_flac / dr_wav) on a loader thread, chunked PCM storage, analysis cache files, grid override files |
+| `src/track.c` | decoding (dr_mp3 / dr_flac / dr_wav, and on Windows `mfdec.c`) on a loader thread, chunked PCM storage, analysis cache files, grid override files |
+| `src/mfdec.c` | Redwave, Windows only: Media Foundation decoding (Source Reader) for MP4 / M4A / AAC / WMA / WebM / Opus / Ogg and as the fallback when a dr_* decoder fails; empty on other systems |
 | `src/analysis.c` | BPM, beat grid, first beat, waveform bands, musical key (`KeyDet`) |
 | `src/keys.c` | musical keys: the canonical key number, notations (Camelot / musical / Open Key), parsing tags, the Mixxx key import (`keys_imported.tsv`), deck key shift / reset / KEY SYNC |
 | `src/library.c` | the browser's source: a folder (parent / sub-folders / tracks, `library_open`, `library_parent`) or a list of paths (a crate, `library_open_list`); tags, background analysis of its tracks; path helpers (`path_norm`, `path_same`) and the search fold (`fold_cmp`) |
@@ -76,6 +77,10 @@ working. Please use it for new internal names too.
 | second audio device (TWO DEVICES mode) | plays the headphone cue from a lock-free ring | SDL audio |
 | `od2-loader` (one per load) | decodes a track into chunks, publishes `frames_ready`, analyses if not cached | low (+ nice 8 on Linux) |
 | `od2-library` | analyses library tracks that have no cache yet (a folder's or a crate's); pauses while a deck loads | low (+ nice 15 on Linux) |
+| `od2-sampler` | loads the sample slots (decodes them whole) | normal |
+
+The loader, library and sampler threads are the only ones that decode (so the
+only ones that use Media Foundation on Windows); never the audio callback.
 
 Playback starts as soon as the first chunk is decoded; the rest streams in.
 
@@ -560,6 +565,84 @@ file name, and `nowplaying.json` / `history.jsonl` carry the same names.
   `keyparse` (all notations of all 24 keys round trip), `keynote=0/1/2`,
   `keytest=LIST[|DUMP]`.
 
+## Media Foundation decoding (`src/mfdec.c`, Windows)
+
+`decoder_open()` (track.c) sends `.mp4 .m4a .aac .webm .opus .ogg .wma` to
+`mfdec_open()`, and an `.mp3 / .flac / .wav` whose dr_* decoder fails too.
+`is_audio_file()` lists the same extensions, so the folder scan, crates, the
+helper's Explorer drops and the sampler see them; on other systems the list
+and `decoder_open()` are as before (`mfdec.c` compiles to nothing).
+
+- **Threads:** each open calls `CoInitializeEx(COINIT_MULTITHREADED)` on its
+  own thread (a thread already in STA keeps it: `RPC_E_CHANGED_MODE` is fine
+  for the Source Reader) and the close balances it; `MFStartup(MFSTARTUP_LITE)`
+  runs once per process (`InitOnceExecuteOnce`: a second thread waits until
+  the first one's MFStartup has returned). No `MFShutdown`: loader threads
+  may still be decoding at exit, and Windows frees it with the process.
+  Callers: `od2-loader`, `od2-library`, `od2-sampler`, and the test mode's
+  `keytest`.
+- **Sniffing first:** `media_magic()` reads the first 16 bytes: MP4 / MOV
+  boxes (`ftyp moov mdat free skip wide pnot styp` at offset 4), EBML (WebM),
+  `OggS`, the ASF GUID (WMA), `RIFF`, `fLaC`, `ADIF`, ADTS and MPEG audio
+  frame sync, `ID3`, `FORM`. Anything else is "not an audio or video file"
+  and never reaches MF. The match also picks the demuxer: the resolver gets a
+  name with that container's extension (`a.mp4`, `a.webm`, ...; ID3 / FORM
+  keep the file's own), so an AAC file called `.mp3` opens as AAC and MF
+  never tries every demuxer in turn.
+- **Opening without leaks:** the pieces are made one by one: `MFCreateFile`
+  (byte stream), `IMFSourceResolver_CreateObjectFromByteStream` (media
+  source), `MFCreateSourceReaderFromMediaSource`; the close (or a failed
+  open) releases the reader, calls `IMFMediaSource_Shutdown` and closes the
+  byte stream. `MFCreateSourceReaderFromURL` leaked about 4 handles on every
+  failed open (damaged MP4s); now 0 (100 failed opens: same handle count).
+  The WebM demuxer itself (Web Media Extensions) keeps 2 handles per file it
+  opens, good or bad; nothing on our side frees them. The library worker
+  remembers files it could not decode (path + `plat_file_stamp()`, a 4096
+  ring, this session), so opening the folder again does not try them again;
+  a changed file is tried.
+- **Streams:** all streams deselected, then
+  `MF_SOURCE_READER_FIRST_AUDIO_STREAM` selected: a video track is never
+  decoded. Output type: float32 (else PCM16) at the stream's own rate and
+  channels (NaN becomes 0); `read_stereo()` folds it to stereo and
+  `decoder_read()` resamples as for the other formats.
+- **Format changes:** the open decodes the first sample before it reports
+  channels and rate, so a stream that settles its format then (HE-AAC / SBR
+  can) is read right. `MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED` later is
+  re-read; the same format goes on, a different one (an ADTS stream that
+  turns mono, or changes rate) stops the track there with
+  `mfdec: FILE: the audio format changed mid-track (...): stopped there`
+  (the deck's rate and channels are fixed).
+- **More than two channels** (5.1 concert videos, and multichannel WAV /
+  FLAC too): `downmix_init()` in track.c sets a standard downmix for the
+  WAV / FLAC / MF channel orders (3 = L R C, 4 = L R Ls Rs, 5 = L R C Ls Rs,
+  6 = L R C LFE Ls Rs, 7 = + Cs, 8 = L R C LFE Lb Rb Ls Rs): centre and
+  surrounds at -3 dB into their side, LFE left out, everything divided by
+  the sum of one side's weights so nothing clips. Mono and stereo take the
+  old code path (byte-identical).
+- **Sample order, not timestamps:** decoded samples are handed out back to
+  back. WebM timestamps are whole milliseconds, and following them put
+  360-frame gaps in Opus; MF already applies Opus pre-skip.
+- **AAC priming:** the MP4 source ignores the edit list, so the 2048 priming
+  samples of ffmpeg-made M4As stay in (46 ms late). `mp4_priming()` reads
+  `moov/trak(soun)/mdia/mdhd` (time scale) and `edts/elst` (first non-empty
+  edit's media time) of the first sound track and that many frames are
+  dropped at the start (not over 2 s: that is an edited clip, not priming).
+  Checked against ffmpeg by cross-correlating the first 10 s: 0 frames apart
+  for M4A, MP4 videos (no edit list), HE-AAC MP4, mono AAC, WebM and Opus. The end padding is not
+  trimmed (a few ms of silence at the end).
+- **Speed:** a 4-minute MP4 video decodes in about 0.6 to 0.8 s (an MP3 of
+  the same length about 0.22 s); WebM / Opus at 48 kHz about 1.2 s with the
+  resampling. Playback starts on the first chunk, as for MP3.
+- **Failure:** `decoder_error()` (per thread) says why: the HRESULT text, or
+  for a `.webm / .opus / .ogg` that starts like WebM or Ogg but has no
+  source or decoder, "Windows has no decoder for .webm: install Web Media
+  Extensions" (a broken file gets the plain reason). The loader logs
+  `load: cannot decode FILE (why)`, the library worker `library: cannot
+  decode REL (why)` (once per file and session); the deck stays empty. A
+  truncated MP4 plays what is there. Test command `handles` logs the
+  process's open handles (Windows) for leak checks.
+- Links `mfplat`, `mfreadwrite`, `mfuuid` (and the `ole32` already there).
+
 ## Song ratings (`src/ratings.c`, main thread)
 
 Settings.conf `ratings_file` (CONTROLS.md has the format): a JSON object of
@@ -762,7 +845,7 @@ identical unless you meant to change it. Then look at 640x480 and
 - On the device, `log.txt` prints a status line every 15 s with the audio
   callback load (`dsp`), frame rate and CPU ms per frame.
 - `valgrind --tool=callgrind` on the host build is a good guide to where
-  instructions go; MP3 decoding dominates loading, `engine_render`
+  instructions go; MP3 decoding (Media Foundation for MP4 / M4A) dominates loading, `engine_render`
   playback.
 
 ## Other useful environment variables

@@ -18,14 +18,16 @@
 
 /* ---- decoder: any supported file -> stereo int16 at out_rate ----------- */
 
-enum { DEC_MP3 = 1, DEC_FLAC, DEC_WAV };
+enum { DEC_MP3 = 1, DEC_FLAC, DEC_WAV, DEC_MF };
 
 struct Decoder {
     int      type;
     drmp3    mp3;
     drflac  *flac;
     drwav    wav;
+    MfDec   *mf;                   /* Windows: Media Foundation (mfdec.c) */
     int      ch, in_rate, out_rate;
+    float    mix[2][8];            /* more than 2 channels: the stereo downmix (downmix_init) */
     int16_t  raw[4096 * 8];        /* native channels */
     /* streaming cubic resampler (only when in_rate != out_rate) */
     float    ib[8192 * 2];         /* stereo input window */
@@ -35,38 +37,122 @@ struct Decoder {
     int      eof;
 };
 
+static void downmix_init(Decoder *d);
+
 static const char *ext_of(const char *p) {
     const char *d = strrchr(p, '.');
     return d ? d + 1 : "";
+}
+
+/* Redwave: formats only Windows' own decoders read (Media Foundation, mfdec.c);
+ * .webm / .opus / .ogg need the Web Media Extensions from the Microsoft Store */
+static int mf_ext(const char *e) {
+#if defined(_WIN32)
+    static const char *const X[] = { "mp4", "m4a", "aac", "webm", "opus", "ogg", "wma" };
+    for (size_t i = 0; i < sizeof X / sizeof X[0]; i++) if (!strcasecmp(e, X[i])) return 1;
+#else
+    (void)e;
+#endif
+    return 0;
 }
 
 int is_audio_file(const char *name) {
     if (name[0] == '.') return 0;                 /* hidden + macOS ._ sidecars */
     const char *e = ext_of(name);
     return !strcasecmp(e, "mp3") || !strcasecmp(e, "flac") || !strcasecmp(e, "wav") ||
-           !strcasecmp(e, "aif") || !strcasecmp(e, "aiff");
+           !strcasecmp(e, "aif") || !strcasecmp(e, "aiff") || mf_ext(e);
 }
+
+#if defined(_WIN32)
+/* a WebM / Matroska or Ogg file by its first bytes (so a broken one is not
+ * blamed on missing Web Media Extensions) */
+static int webm_or_ogg(const char *path) {
+    unsigned char h[4] = { 0 };
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t n = fread(h, 1, 4, f);
+    fclose(f);
+    return n == 4 && (!memcmp(h, "\x1a\x45\xdf\xa3", 4) || !memcmp(h, "OggS", 4));
+}
+#endif
+
+/* why the last decoder_open() on this thread failed ("" if it did not say) */
+static _Thread_local char g_dec_err[256];
+const char *decoder_error(void) { return g_dec_err; }
 
 Decoder *decoder_open(const char *path, int out_rate) {
     Decoder *d = calloc(1, sizeof *d);
+    if (!d) return NULL;
     const char *e = ext_of(path);
+    g_dec_err[0] = 0;
+    if (mf_ext(e)) goto mf;
     if (!strcasecmp(e, "mp3")) {
-        if (!drmp3_init_file(&d->mp3, path, NULL)) goto fail;
+        if (!drmp3_init_file(&d->mp3, path, NULL)) goto mf;
         d->type = DEC_MP3; d->ch = d->mp3.channels; d->in_rate = d->mp3.sampleRate;
     } else if (!strcasecmp(e, "flac")) {
         d->flac = drflac_open_file(path, NULL);
-        if (!d->flac) goto fail;
+        if (!d->flac) goto mf;
         d->type = DEC_FLAC; d->ch = d->flac->channels; d->in_rate = d->flac->sampleRate;
     } else {
-        if (!drwav_init_file(&d->wav, path, NULL)) goto fail;
+        if (!drwav_init_file(&d->wav, path, NULL)) goto mf;
         d->type = DEC_WAV; d->ch = d->wav.channels; d->in_rate = d->wav.sampleRate;
     }
+    goto ok;
+mf:                                               /* Windows: anything its own decoders read (and a dr_* failure) */
+#if defined(_WIN32)
+    {
+        char why[160];
+        d->mf = mfdec_open(path, &d->ch, &d->in_rate, why, sizeof why);
+        if (!d->mf) {
+            if ((!strcasecmp(e, "webm") || !strcasecmp(e, "opus") || !strcasecmp(e, "ogg")) &&
+                (strstr(why, "decoder") || strstr(why, "container")) && webm_or_ogg(path))   /* no WebM / Ogg source or Opus decoder */
+                snprintf(g_dec_err, sizeof g_dec_err, "Windows has no decoder for .%s: install Web Media Extensions; %s", e, why);
+            else if (why[0]) snprintf(g_dec_err, sizeof g_dec_err, "%s", why);
+            free(d); return NULL;
+        }
+        d->type = DEC_MF;
+    }
+#else
+    free(d); return NULL;
+#endif
+ok:
     if (d->ch < 1 || d->ch > 8 || d->in_rate < 8000) { decoder_close(d); return NULL; }
+    if (d->ch > 2) downmix_init(d);
     d->out_rate = out_rate;
     return d;
-fail:
-    free(d);
-    return NULL;
+}
+
+/* 3 to 8 channels -> stereo, the standard (ITU-style) downmix for the usual
+ * WAV / FLAC / Media Foundation channel orders: centre and surrounds at -3 dB
+ * into their side, LFE left out, then scaled by the sum of one side's weights
+ * so a full-scale signal on every channel cannot clip. Mono and stereo never
+ * come here. */
+static void downmix_init(Decoder *d) {
+    enum { L, R, C, LFE, LS, RS, CS, LB, RB, NONE };
+    static const signed char LAY[9][8] = {
+        [3] = { L, R, C },
+        [4] = { L, R, LS, RS },
+        [5] = { L, R, C, LS, RS },
+        [6] = { L, R, C, LFE, LS, RS },
+        [7] = { L, R, C, LFE, CS, LS, RS },
+        [8] = { L, R, C, LFE, LB, RB, LS, RS },
+    };
+    const float h = 0.70710678f;
+    float sum = 0.f;
+    memset(d->mix, 0, sizeof d->mix);
+    for (int i = 0; i < d->ch && i < 8; i++) {
+        float l = 0.f, r = 0.f;
+        switch (LAY[d->ch][i]) {
+        case L: l = 1.f; break;
+        case R: r = 1.f; break;
+        case C: case CS: l = r = h; break;
+        case LS: case LB: l = h; break;
+        case RS: case RB: r = h; break;
+        default: break;                               /* LFE */
+        }
+        d->mix[0][i] = l; d->mix[1][i] = r; sum += l;
+    }
+    for (int i = 0; i < 8; i++) { d->mix[0][i] /= sum; d->mix[1][i] /= sum; }
 }
 
 /* native read -> stereo int16; returns frames */
@@ -77,10 +163,20 @@ static int read_stereo(Decoder *d, int16_t *out, int max) {
     case DEC_MP3:  n = drmp3_read_pcm_frames_s16(&d->mp3, max, d->raw); break;
     case DEC_FLAC: n = drflac_read_pcm_frames_s16(d->flac, max, d->raw); break;
     case DEC_WAV:  n = drwav_read_pcm_frames_s16(&d->wav, max, d->raw); break;
+#if defined(_WIN32)
+    case DEC_MF: { int k = mfdec_read(d->mf, d->raw, max); n = k > 0 ? (uint64_t)k : 0; break; }
+#endif
     }
     for (uint64_t i = 0; i < n; i++) {
         if (d->ch == 1) { out[2 * i] = out[2 * i + 1] = d->raw[i]; }
-        else { out[2 * i] = d->raw[i * d->ch]; out[2 * i + 1] = d->raw[i * d->ch + 1]; }
+        else if (d->ch == 2) { out[2 * i] = d->raw[i * 2]; out[2 * i + 1] = d->raw[i * 2 + 1]; }
+        else {
+            const int16_t *s = d->raw + i * d->ch;
+            float l = 0.f, r = 0.f;
+            for (int c = 0; c < d->ch; c++) { l += d->mix[0][c] * s[c]; r += d->mix[1][c] * s[c]; }
+            out[2 * i]     = (int16_t)(l >= 32767.f ? 32767 : l <= -32768.f ? -32768 : lrintf(l));
+            out[2 * i + 1] = (int16_t)(r >= 32767.f ? 32767 : r <= -32768.f ? -32768 : lrintf(r));
+        }
     }
     return (int)n;
 }
@@ -144,6 +240,9 @@ void decoder_close(Decoder *d) {
     case DEC_MP3:  drmp3_uninit(&d->mp3); break;
     case DEC_FLAC: drflac_close(d->flac); break;
     case DEC_WAV:  drwav_uninit(&d->wav); break;
+#if defined(_WIN32)
+    case DEC_MF:   mfdec_close(d->mf); break;
+#endif
     }
     free(d);
 }
@@ -497,7 +596,9 @@ static int loader_main(void *p) {
 
     Decoder *dec = decoder_open(t->path, t->rate);
     if (!dec) {
-        od2_log("load: cannot open %s", t->path);
+        const char *why = decoder_error();
+        if (why[0]) od2_log("load: cannot decode %s (%s)", t->path, why);
+        else od2_log("load: cannot open %s", t->path);
         atomic_store(&t->decode_state, -1);
         atomic_fetch_sub(&g_loaders, 1);
         track_release(t);

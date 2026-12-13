@@ -471,6 +471,16 @@ The file is UTF-8 JSON, one object with one object per song:
 - **Music:** comes from your Music folder. Drop another folder (or a track
   in it) onto the window to switch, and the app remembers it. You can also
   start it with the folder as the argument.
+- **Formats:** MP3, FLAC, WAV and AIFF everywhere. On Windows also MP4 and
+  M4A (AAC), AAC, WMA, and WebM, Opus and Ogg: these use Windows' own
+  decoders, so they load, play and get their BPM, key and waveform like the
+  others. A music video (`.mp4`, `.webm`) plays its sound only; the picture
+  is never decoded. WebM, Opus and Ogg need the free **Web Media
+  Extensions** from the Microsoft Store (most Windows 10 / 11 PCs have them);
+  without them the log says `load: cannot decode ... (Windows has no decoder
+  for .webm: install Web Media Extensions ...)` and the deck stays empty. An
+  MP3 / WAV / FLAC that the built-in decoders cannot read is tried with
+  Windows' decoders too.
 - **Gamepad:** any standard pad (Xbox, PlayStation, most USB pads). Buttons
   work by position, like the handheld: right = **A**, bottom = **B**,
   top = **X**, left = **Y**, Back / View / Share = **SELECT**.

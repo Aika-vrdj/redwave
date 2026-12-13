@@ -12,14 +12,15 @@ int  plat_desktop(void);                          /* 1 = desktop app, 0 = PortMa
 int  plat_mkdir(const char *path);
 int  plat_replace_file(const char *tmp, const char *dst);   /* atomic save: tmp -> dst */
 int  plat_sync_file(FILE *f);                       /* flush f to the disk (before a replace); 0 ok */
-int  plat_is_link(const char *path);
+int  plat_is_link(const char *path);                /* a symlink, junction or other reparse point */
 /* Redwave: read a whole file another program replaces atomically (tmp + replace): on Windows
  * the file is opened sharing read / write / delete, held open only for the read (a writer's replace
  * can fail in that moment on Windows: the writer should retry). NULL if missing, unreadable or over max bytes (*len = -2 then); malloc'd, 0-ended. */
 char *plat_read_shared(const char *path, long max, long *len);
 /* Redwave: a cheap "has it changed" stamp of a file (modification time to the 100 ns / ns and
  * size); 0 if it is not there */
-uint64_t plat_file_stamp(const char *path);                /* a symlink, junction or other reparse point */
+uint64_t plat_file_stamp(const char *path);
+long plat_handle_count(void);                      /* Redwave tests: the process's open handles (Windows), -1 elsewhere */
 void plat_data_dir(char *out, size_t n);          /* per-user settings folder (desktop) */
 void plat_music_dir(char *out, size_t n);         /* the user's Music folder (desktop) */
 void plat_lower_thread(int niceness);             /* background worker threads */

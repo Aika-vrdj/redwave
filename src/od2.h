@@ -122,6 +122,13 @@ void      keydet_dump(const KeyDet *k, FILE *f);          /* research (keytest) 
 /* ---- decoding (track.c) ------------------------------------------------ */
 typedef struct Decoder Decoder;
 Decoder *decoder_open(const char *path, int out_rate);
+const char *decoder_error(void);                 /* why the last decoder_open() on this thread failed, "" if unknown */
+/* Windows Media Foundation (mfdec.c, Windows only): .mp4 .m4a .aac .webm .opus .ogg .wma, and the
+ * fallback when a dr_* decoder fails. Native channels, int16, the file's rate. Loader threads only. */
+typedef struct MfDec MfDec;
+MfDec *mfdec_open(const char *path, int *ch, int *rate, char *why, size_t wn);
+int    mfdec_read(MfDec *m, int16_t *out, int max_frames);
+void   mfdec_close(MfDec *m);
 /* Reads up to max frames of stereo int16 at out_rate. Returns frames read,
  * 0 at end, -1 on error. */
 int      decoder_read(Decoder *d, int16_t *out, int max);

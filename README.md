@@ -61,7 +61,7 @@ All the details: [`CHANGES-REDWAVE.md`](CHANGES-REDWAVE.md).
 ## Features
 
 ### Mixing
-- Two decks playing MP3, FLAC, WAV and AIFF, with BPM and beat grid analysed once and cached
+- Two decks playing MP3, FLAC, WAV and AIFF (on Windows also MP4 / M4A / AAC, WMA, WebM, Opus and Ogg, music videos included: sound only), with BPM and beat grid analysed once and cached
 - SYNC with phase lock, quantized cue, quantized PLAY, loops and beat jumps (including +-8 and +-16)
 - Key lock (tempo without pitch change) that stays exactly on the beat
 - RESET SYNC puts a deck back on the track's own BPM and key in one press

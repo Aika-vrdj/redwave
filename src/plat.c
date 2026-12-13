@@ -122,6 +122,15 @@ char *plat_read_shared(const char *path, long max, long *len) {
     return b;
 }
 
+long plat_handle_count(void) {
+#if defined(_WIN32)
+    DWORD n = 0;
+    return GetProcessHandleCount(GetCurrentProcess(), &n) ? (long)n : -1;
+#else
+    return -1;
+#endif
+}
+
 uint64_t plat_file_stamp(const char *path) {
 #if defined(_WIN32)
     WIN32_FILE_ATTRIBUTE_DATA a;

@@ -334,6 +334,30 @@ static int wait_loaders(void) {                       /* 0 when stopped */
  * pass: the key alone for tracks analysed before key detection existed
  * (their cache has no key) that have no tag / Mixxx key either. */
 enum { NEED_NONE, NEED_ANALYSE_KEY, NEED_ANALYSE, NEED_KEY };
+
+/* Redwave: files the worker could not decode in this session (path + file
+ * stamp), so opening the folder again does not try them again; a changed file
+ * (new stamp) is tried. A missing decoder is not remembered: once the Web
+ * Media Extensions are installed, the next listing tries again. Only the worker touches it, and one worker runs at a
+ * time (library_close() waits for it). A ring: the oldest go first. */
+enum { FAILED_MAX = 4096 };
+static uint64_t g_failed[FAILED_MAX];
+static int g_nfailed, g_failed_at;
+static uint64_t failed_key(const char *path) {
+    uint64_t h = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
+    h ^= plat_file_stamp(path) * 0x9E3779B97F4A7C15ULL;
+    return h ? h : 1;
+}
+static int failed_known(uint64_t k) {
+    for (int i = 0; i < g_nfailed; i++) if (g_failed[i] == k) return 1;
+    return 0;
+}
+static void failed_add(uint64_t k) {
+    g_failed[g_failed_at] = k;
+    g_failed_at = (g_failed_at + 1) % FAILED_MAX;
+    if (g_nfailed < FAILED_MAX) g_nfailed++;
+}
 static int worker(void *p) {
     (void)p;
     plat_lower_thread(15);
@@ -383,8 +407,14 @@ static int worker(void *p) {
         if (st != 0) continue;
         if (!wait_loaders()) break;
         double t0 = now_seconds();
-        Decoder *dec = decoder_open(g_lib.e[i].path, g_lib.rate);
+        uint64_t fk = failed_key(g_lib.e[i].path);
+        Decoder *dec = failed_known(fk) ? NULL : decoder_open(g_lib.e[i].path, g_lib.rate);
         if (!dec) {
+            if (!failed_known(fk)) {
+                const char *why = decoder_error();
+                od2_log("library: cannot decode %s%s%s%s", g_lib.e[i].rel, why[0] ? " (" : "", why, why[0] ? ")" : "");
+                if (!strstr(why, "decoder") && !strstr(why, "Media Foundation")) failed_add(fk);   /* not "no decoder": installable */
+            }
             SDL_LockMutex(g_lib.mu); g_lib.e[i].state = -1; atomic_fetch_add(&g_lib.notes, 1); SDL_UnlockMutex(g_lib.mu);
             continue;
         }

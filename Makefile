@@ -30,7 +30,7 @@ RW_NAME    = redwave-$(RW_VERSION)
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c \
       src/sampler.c src/nowplaying.c src/helper.c src/midiout.c src/crates.c src/keys.c src/feeds.c \
-      src/songs.c src/ratings.c
+      src/songs.c src/ratings.c src/mfdec.c
 HDR = src/od2.h src/plat.h
 
 CFLAGS  ?= -O2
@@ -121,7 +121,7 @@ build/win/redwave.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/wind
 	$(CC_WIN) $(CFLAGS) -I$(WIN_SDL)/include -I$(WIN_SDL)/include/SDL2 -o $@ $(SRC) build/win/decks4all-res.o \
 	  -L$(WIN_SDL)/lib -lmingw32 -lSDL2main -Wl,-Bstatic -lSDL2 -Wl,-Bdynamic -mwindows -lm \
 	  -ldinput8 -ldxguid -ldxerr8 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lshell32 \
-	  -lsetupapi -lversion -luuid -static-libgcc
+	  -lsetupapi -lversion -luuid -lmfplat -lmfreadwrite -lmfuuid -static-libgcc
 	$(STRIP_WIN) $@
 
 windows: build/win/redwave.exe
