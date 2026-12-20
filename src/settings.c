@@ -29,7 +29,7 @@ static const char *NAMES[NSETTINGS] = {
     "Skin", "Frame rate", "HPF lock frequency", "Master headroom", "Key lock on new decks",
     "Pitch range", "Quantize", "Show DSP / FPS", "Default waveform zoom", "Crossfader curve",
     "Play button quantization", "Vinyl brake on stop", "Controller lights", "BPM range (track analysis)", "Key notation",
-    "Send stream feeds (loopMIDI)", "Sampler volume", "Effects", "Button & MIDI mapping",
+    "Send stream feeds (loopMIDI)", "Sampler volume", "Limiter", "Key engine", "Effects", "Button & MIDI mapping",
     "Audio routing & headphone cue", "Credits",
 };
 const char *settings_name(int i) { return i >= 0 && i < NSETTINGS ? NAMES[i] : ""; }
@@ -56,6 +56,8 @@ void settings_value(int i, char *b, size_t n) {
     case SET_KEYNOTE: snprintf(b, n, "%s", KEYN_NAMES[g_set.key_notation]); break;
     case SET_FEEDS: snprintf(b, n, "%s", g_set.feeds ? "ON (BPM, samplers, HUD, lights)" : "OFF"); break;
     case SET_SMPVOL: if (g_set.smp_volume > 0) snprintf(b, n, "%d %%", g_set.smp_volume); else snprintf(b, n, "OFF"); break;
+    case SET_LIMITER: snprintf(b, n, "%s", g_set.limiter ? "ON" : "OFF (soft clip)"); break;
+    case SET_KEYENG: snprintf(b, n, "%s", g_set.key_classic ? "CLASSIC" : g_eng.deck[0].kr && g_eng.deck[1].kr ? "RUBBER BAND" : "CLASSIC (no Rubber Band)"); break;
     case SET_EFFECTS: case SET_MAPPING: case SET_AUDIO: case SET_CREDITS: snprintf(b, n, "OPEN"); break;
     default: b[0] = 0;
     }
@@ -73,6 +75,8 @@ static void apply(int which) {
     ui_apply_skin(g_set.skin);
     g_eng.hpf_hz = (float)g_set.hpf_hz;
     g_eng.master_gain = powf(10.f, g_set.headroom_db / 20.f);
+    g_eng.limiter = g_set.limiter;                /* the audio thread crossfades to it, no click */
+    g_eng.key_classic = g_set.key_classic;        /* the audio thread crossfades to it, no click */
     g_eng.quantize = g_set.quantize;
     g_eng.xcurve = g_set.xcurve;
     for (int k = 0; k < 2; k++) for (int s = 0; s < 2; s++) g_eng.fx_type[k][s] = g_set.fx[k][s];
@@ -114,6 +118,8 @@ void settings_change(int i, int dir) {
     case SET_BPM_RANGE: g_set.bpm_range = (g_set.bpm_range + dir + NBPMRANGES) % NBPMRANGES; g_ui.reanalyse = 1; break;
     case SET_KEYNOTE: g_set.key_notation = (g_set.key_notation + dir + NKEYNOTES) % NKEYNOTES; break;
     case SET_FEEDS: g_set.feeds = !g_set.feeds; break;
+    case SET_LIMITER: g_set.limiter = !g_set.limiter; break;
+    case SET_KEYENG: g_set.key_classic = !g_set.key_classic; break;
     case SET_SMPVOL: {                            /* next 5 % step; above 150 (the knob) left goes to 150 */
         int c = g_set.smp_volume;
         if (dir > 0 && c >= SMPVOL_MAX) return;
@@ -163,6 +169,10 @@ void settings_load(const char *data_dir) {
     if (e && *e) g_set.fps = atoi(e) >= 45 ? 60 : 30;
     g_set.bfx_effect = FX_ECHO; g_set.bfx_beat = 1; g_set.bfx_tails = 1;   /* Beat FX: ECHO 1/2, tails on */
     g_set.smp_volume = 100;                           /* sampler volume: unity */
+    g_set.limiter = 1;                                /* limiter: on, also for a settings.conf without the key */
+#if defined(__linux__) && defined(__aarch64__)
+    g_set.key_classic = 1;                            /* handhelds: too slow for the shifter */
+#endif
     FILE *f = fopen(g_path, "r");
     if (f) {
         char line[1200];
@@ -185,6 +195,7 @@ void settings_load(const char *data_dir) {
                 for (int i = 0; i < NKEYNOTES; i++) if (!strcmp(line + 15, KN_CONF[i])) g_set.key_notation = i;
                 continue;
             }
+            if (!strncmp(line, "key_engine = ", 13)) { g_set.key_classic = !strcmp(line + 13, "classic"); continue; }   /* (missing: the default) */
             if (sscanf(line, " %63[a-z_] = %d", k, &v) != 2) continue;
             if (!strcmp(k, "skin")) g_set.skin = v < 0 || v >= NSKINS ? 0 : v;
             else if (!strcmp(k, "fps")) g_set.fps = v >= 45 ? 60 : 30;
@@ -203,6 +214,7 @@ void settings_load(const char *data_dir) {
             else if (!strcmp(k, "bfx_beat")) g_set.bfx_beat = v >= 0 && v < NBFX_BEATS ? v : 1;
             else if (!strcmp(k, "bfx_tails")) g_set.bfx_tails = v != 0;
             else if (!strcmp(k, "smp_volume")) g_set.smp_volume = v < 0 ? 0 : v > 200 ? 200 : v;
+            else if (!strcmp(k, "limiter")) g_set.limiter = v != 0;
             else if (!strcmp(k, "bpm_range")) g_set.bpm_range = v >= 0 && v < NBPMRANGES ? v : 0;
             else if (!strcmp(k, "out_mode")) g_set.out_mode = v < 0 || v >= NOUTMODES ? 0 : v;
             else if (!strcmp(k, "master_mono")) g_set.master_mono = !!v;
@@ -258,6 +270,10 @@ void settings_save(void) {
     fprintf(f, "brake_ms = %d\n", g_set.brake_ms);
     fprintf(f, "# smp_volume: sampler volume in percent, 0 = off, 100 = unity (Settings 0-150, the SMP_GAIN knob up to 200)\n");
     fprintf(f, "smp_volume = %d\n", g_set.smp_volume);
+    fprintf(f, "# limiter: on the master and the headphones, 1 = on (peaks stop at -1 dBFS), 0 = off (soft clip)\n");
+    fprintf(f, "limiter = %d\n", g_set.limiter);
+    fprintf(f, "# key_engine: key lock and key shift by rubberband (Rubber Band Library) or classic (as before)\n");
+    fprintf(f, "key_engine = %s\n", g_set.key_classic ? "classic" : "rubberband");
     fprintf(f, "midi_leds = %d\n", g_set.midi_leds);
     fprintf(f, "key_notation = %s\n", KN_CONF[g_set.key_notation >= 0 && g_set.key_notation < NKEYNOTES ? g_set.key_notation : 0]);
     fprintf(f, "out_mode = %d\nmaster_mono = %d\ncue_mix = %d\ncue_level = %d\nhp_auto_master = %d\n", g_set.out_mode, g_set.master_mono, g_set.cue_mix, g_set.cue_level, g_set.hp_auto);

@@ -41,11 +41,13 @@ else
   SDL_LIBS="$(sdl2-config --libs)"                          # no static lib: use the dylib
 fi
 SRC=$(make -s print-src)                                   # the source list from the Makefile
+RB_SRC=$(make -s print-rb)                                 # the one C++ file (Rubber Band Library)
 
 mkdir -p build/mac
+clang++ -O3 -std=gnu++11 -mmacosx-version-min=10.13 -c $RB_SRC -o build/mac/rbshift.o
 build() {
-  clang $CFLAGS $SDL_CFLAGS "$@" -o build/mac/decks4all $SRC $SDL_LIBS \
-        -framework CoreMIDI -framework CoreFoundation -lm
+  clang $CFLAGS $SDL_CFLAGS "$@" -o build/mac/decks4all $SRC build/mac/rbshift.o $SDL_LIBS \
+        -framework CoreMIDI -framework CoreFoundation -lc++ -lm
 }
 if ! build; then
   echo

@@ -102,7 +102,9 @@ HPF lock frequency (300–1500 Hz, default 600), master headroom (0 / -3 / -6 /
 -9 dB), key lock on new decks, pitch range (±6 / ±10 / ±16 / WIDE ±100 %),
 quantize, DSP/FPS readout, default waveform zoom, crossfader curve,
 **Play button quantization** (OFF / ON (lines up with the playing deck), see
-below), **BPM range** (AUTO, or one octave from
+below), **Key engine** (RUBBER BAND / CLASSIC: what key lock and key shift run on; CLASSIC is
+the older, lighter one, and you can switch while playing),
+**BPM range** (AUTO, or one octave from
 60 - 120 up to 130 - 260 BPM: track analysis puts every BPM inside it),
 **Vinyl brake on stop** (OFF / 250 / 500 / 1000 / 2000 ms, see CDJ behaviour),
 **Controller lights** (ON / OFF: the MIDI controller's button lights, see below),
@@ -110,6 +112,8 @@ below), **BPM range** (AUTO, or one octave from
 **Sampler volume** (OFF, 5 - 150 % in 5 % steps, default 100 %: the level of
 the sampler pads, changes live; saved as `smp_volume`; a mapped SMP_GAIN knob
 sets the same value, up to 200 %),
+**Limiter** (ON by default / OFF (soft clip), see below; saved as
+`limiter`),
 **Key notation** (CAMELOT "8A" (default) / MUSICAL "Am" / OPEN KEY "1m": how
 keys are shown on the deck screen, in BROWSE and in the library window; the
 KEY column always sorts around the Camelot wheel),
@@ -117,6 +121,18 @@ three submenus: **Effects** (see below), **Button & MIDI mapping** and
 **Audio routing & headphone cue**, and **Credits** (author and libraries). D-pad
 up/down chooses, left/right changes (live), B or R2 goes back and saves to
 `data/settings.conf`.
+
+### Limiter (Settings > Limiter)
+The last step before the output, on the master and on the headphones. It turns the master down just before a peak
+would pass -1 dBFS, so turning the trims up too far makes the music denser, not
+distorted. On the deck screen, **LIMIT** under the BEAT FX line is dim while it
+has nothing to do and lights up with the reduction in dB (yellow, red from
+6 dB). If it stays red, turn the trims down: the mix keeps more punch. The
+sound is 1.8 ms later with the limiter on, in the headphones too. OFF is the
+old soft clip, which distorts loud peaks. The channel meters show each deck
+before the master, so they can be red while the output is fine. The headphone
+cue has its own limiter, so a cued deck with a high trim stays clean there too;
+LIMIT shows the master only.
 
 ### Effects (Settings > Effects)
 - **Deck A stick UP / DOWN, Deck B stick UP / DOWN** -- the two effects of each
@@ -224,18 +240,26 @@ controls A_KEY_UP / A_KEY_DOWN / A_KEY_RESET / A_KEY_SYNC and the same for B
 A_JUMP_BACK_8, B_...), RESET SYNC per deck (A_SYNC_RESET / B_SYNC_RESET: one
 press turns that deck's SYNC off and puts it back on the track's own BPM and
 key, tempo 0 and key shift 0; toast `DECK A: RESET -- 128.00 BPM, 8A`;
-if the other deck is synced to this one it is unsynced first and keeps its
-current tempo; a mapped MIDI tempo fader does not jump afterwards, see
+if the other deck is playing too and synced to this one, it is unsynced first
+and keeps its current tempo, a stopped one just follows; a mapped MIDI tempo fader does not jump afterwards, see
 *Tempo fader pickup*), tempo +1 / -1 BPM per deck (A_BPM_UP / A_BPM_DOWN,
 B_...: the deck's BPM as it plays now moves by exactly 1.00, within the pitch
 range; toast `DECK A: 127.00 BPM`; on a deck that follows the other with SYNC,
 SYNC goes off first, as when you move its tempo fader, and the step starts
 from the BPM it was following; on the deck the other one follows, the
-follower moves along; no BPM yet: toast, nothing changes) and
+follower moves along; no BPM yet: toast, nothing changes; on a stopped deck
+that follows the playing one, tempo 0 and +-1 BPM do nothing and RESET SYNC
+resets only the key, so SYNC stays on) and
 WINDOW_SWITCH (keyboard focus to the other window, like F3). MIDI-only: crossfader,
 channel volumes, 3-band EQ knobs, stick-FX amount (centre = off), tempo
-faders, headphone mix and level. Pads and keys send notes, knobs and
+faders, headphone mix and level, and TRIM per deck (A_TRIM / B_TRIM: 0 dB at 12
+o'clock, 12 dB either way, fully left is mute). Pads and keys send notes, knobs and
 faders send CCs; a CC can also work as a button (pressed above half).
+**GRID SNAP (A_GRID_SNAP / B_GRID_SNAP).** Press it on beat 1 of a bar: the
+nearest beat moves to the playhead and becomes beat 1, with the red line; the
+BPM stays. The toast says `DECK A: BEAT 1 HERE`. A_GRID_UNDO / B_GRID_UNDO
+takes the last snap back, bars included. The GATE and ROLL effects at 3/4, 2 or 4 beats
+follow the new beat 1.
 **Hot cues (MIDI or pad actions A_HOTCUE_1..8, B_...).** On an empty pad,
 a press sets the hot cue there. On a set pad: while the deck plays, a press
 jumps there and it plays on. While the deck is stopped, the deck plays from
@@ -246,6 +270,8 @@ delete actions (A_HOTCUE_DEL_1..8, on SHIFT + pad on the FLX4) are
 unchanged; pressing SHIFT while you hold a pad still ends the preview when
 you let go. If the pad is deleted during its preview, letting go stops on
 the main cue. During a pad's preview the CUE light stays dark and PLAY is lit.
+SHIFT pressed while you hold CUE or the top of the jog wheel is fine too: letting
+go ends the hold.
 
 **Hidden in the mapping menu.** To keep the list short, actions most setups
 don't need are not listed in Settings > Button & MIDI mapping: KEY LOCK,
@@ -273,7 +299,9 @@ nothing until it reaches the tempo shown: move it to that point or through
 it, and from there it works as before (on a synced deck that turns SYNC off,
 as a fader move always did). A toast says where to move it, once each time.
 At start the app cannot know where the fader is: on a stopped deck the first
-move simply takes over, on a playing deck pickup applies. Loading a track
+move simply takes over, on a playing deck pickup applies. On a stopped deck
+that follows the playing one with SYNC, the fader, like every other tempo
+control, does nothing and SYNC stays on. Loading a track
 keeps the tempo, so the fader stays picked up. Keyboard and gamepad tempo
 controls move the tempo from where it is, so they need no pickup.
 
@@ -367,7 +395,9 @@ and survive re-analysis. Edited tracks show **GRID** in the browser.
   the deck is moved by the smallest amount (at most half a beat) so its beats
   land on the other deck's beats, whenever you press it. With SYNC it stays
   locked; without SYNC it lines up at the start and then runs at its own
-  tempo (half / double tempo lines up on the faster deck's beats). Nothing
+  tempo (half / double tempo lines up on the faster deck's beats). When that
+  place would be before the start of the song, the deck waits in silence (at most
+  half a beat) and then plays from 0:00; PLAY pressed again stops it. Nothing
   moves when the other deck is stopped, braking, spinning or scratched, when
   either deck has no beat grid, when the tempos are more than 8 % apart, when
   both decks start together, or when PLAY ends a CUE / hot cue preview or a
@@ -381,9 +411,12 @@ and survive re-analysis. Edited tracks show **GRID** in the browser.
   stop at once as before. Now-playing counts the deck as playing until it
   has really stopped.
 - CUE while playing: back to the cue point and stop.
-- CUE while stopped somewhere new: sets the cue there (snapped to the beat).
+- CUE while stopped somewhere new: sets the cue there (with QUANTIZE on, snapped
+  to the nearest beat; if that beat would be before the start of the file, the
+  cue stays where the playhead is). Setting a hot cue works the same way.
 - Hold CUE: plays from the cue until you let go. Press PLAY while holding to keep going.
-- SYNC matches tempo and locks the beat phase; moving that deck's tempo turns it off.
+- SYNC matches tempo and locks the beat phase; moving that deck's tempo while it plays turns it off.
+  With only one deck playing, SYNC on either deck switches it for the stopped one.
 - MIDI jog wheel (top platter): flick it and let go at 4x play speed or more
   and the record keeps spinning, easing back to play speed (on a paused deck
   it spins down and stays paused; PLAY during that spin plays on from
@@ -598,15 +631,19 @@ The file is UTF-8 JSON, one object with one object per song:
     BROWSE_UP / BROWSE_DOWN, BROWSE_ENTER (open a folder), BROWSE_BACK
     (parent folder), LOAD_A / LOAD_B, CRATE_SCROLL (a second rotary knob
     or SHIFT + the browse knob: steps through FOLDERS and the crates; the
-    one you stop on opens after a short rest), CRATE_NEXT / CRATE_PREV
-    (buttons, the same way). They work with the
+    one you stop on opens after a short rest, and a long crate list scrolls
+    along), CRATE_NEXT / CRATE_PREV (buttons, the same way). They work with the
     window hidden too (a toast shows the crate). On the DDJ-FLX4, SHIFT +
     browse knob sends CC 0x64 on channel 7; in `mapping.conf`:
     `midi cc 7 100 CRATE_SCROLL`.
 - **Where settings live:** settings, mapping, crates, the analysis cache and
   `log.txt` are in `%APPDATA%\decks4all` (Windows),
   `~/Library/Application Support/decks4all` (macOS) or
-  `~/.local/share/decks4all` (Linux).
+  `~/.local/share/decks4all` (Linux). The logs of the last five runs are next to
+  it, `log-1.txt` being the newest.
+- **One copy at a time (Windows).** Started again while it is still open, Redwave
+  waits up to 5 s for the older copy to close, then asks: Try Again, Continue
+  (a second copy anyway) or Cancel.
 
 ## Send stream feeds (loopMIDI) (Settings, Windows)
 Stream overlays and lights that read loopMIDI (a BPM display, sampler

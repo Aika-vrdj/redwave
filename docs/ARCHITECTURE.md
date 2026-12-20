@@ -43,7 +43,9 @@ working. Please use it for new internal names too.
 | `src/od2.h` | shared types: `Track`, `Deck`, `Engine`, `UiState`, `Settings`, action ids, settings rows |
 | `src/main.c` | `main()`, command line, pad/keyboard/gamepad input, button repeat, the frame loop and idle logic, `screen_pick()`, the offline test mode (`run_test`, `run_cmd`) |
 | `src/plat.c`, `src/plat.h` | everything per operating system: folders, safe file replace, thread priority, desktop/handheld mode, MIDI backends |
-| `src/engine.c` | the audio engine: SDL audio callback, decks, sync PLL, quantized play, key lock (WSOLA, NEON on ARM), 3-band EQ, filters, crossfader, headphone cue, output routing |
+| `src/engine.c` | the audio engine: SDL audio callback, decks, sync PLL, quantized play, key lock and key shift (the key engine's state machine; CLASSIC = WSOLA, NEON on ARM), 3-band EQ, filters, crossfader, headphone cue, output routing |
+| `src/keyrb.c`, `src/keyrb.h` | Redwave: key engine RUBBER BAND: feeds a deck's pitch shifter and keeps its timeline |
+| `src/rbshift.cpp`, `src/rbshift.h` | Redwave: the only C++ file: compiles the Rubber Band Library (`third_party/rubberband/`) and puts a small C interface on it |
 | `src/fx.c` | the stick FX (filters, echo, roll, reverb, gate, crush, flanger, noise), and the Beat FX unit with its controls |
 | `src/track.c` | decoding (dr_mp3 / dr_flac / dr_wav, and on Windows `mfdec.c`) on a loader thread, chunked PCM storage, analysis cache files, grid override files |
 | `src/mfdec.c` | Redwave, Windows only: Media Foundation decoding (Source Reader) for MP4 / M4A / AAC / WMA / WebM / Opus / Ogg and as the fallback when a dr_* decoder fails; empty on other systems |
@@ -60,6 +62,7 @@ working. Please use it for new internal names too.
 | `src/nowplaying.c` | now-playing feed for stream overlays: `nowplaying.json`, `history.jsonl` (UI thread) |
 | `src/midiout.c` | controller lights: MIDI output from the learned mapping, plus per-controller extras (DDJ-FLX4) |
 | `src/feeds.c` | Redwave: stream feeds over loopMIDI (default ports RedWave BPM, RedWave Samplers, RedWave HUD, RedWave Lights; `feed_port_*` settings), main thread, off by default |
+| `src/limiter.c` | Redwave: the limiter, master and headphone cue (audio thread) |
 | `src/helper.c` | the desktop helper window: crate sidebar, song list (column sorting, multi-select, drag to crates, Explorer drops) / sampler pads beside the deck window, its own renderer, event routing by window ID |
 | `src/settings.c` | settings rows, `settings.conf`, audio routing page logic |
 | `src/fonts.c` | the two Barlow Condensed fonts, embedded (`tools/embed.py`) |
@@ -73,7 +76,7 @@ working. Please use it for new internal names too.
 | Thread | Job | Priority |
 |--|--|--|
 | main (UI) | input, `continuous()`, MIDI polling, drawing, frame pacing | normal |
-| SDL audio callback | `engine_render()`: decks -> EQ -> FX -> filter -> cue tap -> faders -> crossfader -> soft clip -> routing | SDL audio (high) |
+| SDL audio callback | `engine_render()`: decks -> EQ -> FX -> filter -> cue tap -> faders -> crossfader -> samples -> limiter (OFF: soft clip) -> routing | SDL audio (high) |
 | second audio device (TWO DEVICES mode) | plays the headphone cue from a lock-free ring | SDL audio |
 | `od2-loader` (one per load) | decodes a track into chunks, publishes `frames_ready`, analyses if not cached | low (+ nice 8 on Linux) |
 | `od2-library` | analyses library tracks that have no cache yet (a folder's or a crate's); pauses while a deck loads | low (+ nice 15 on Linux) |
@@ -89,20 +92,57 @@ Playback starts as soon as the first chunk is decoded; the rest streams in.
 ```
 engine_render (64-frame sub-blocks)
   for each deck:
-    deck_render      read PCM at the deck's rate (key lock: WSOLA), loops, jumps
+    deck_render      read PCM at the deck's rate (key lock / shift: the key engine), loops, jumps
     eq_run           3-band isolator; switched out (bit-exact bypass) while flat
     fx_process       stick FX up / down
     hpf_run          HPF lock / filter knob
     PFL tap          headphone cue
-    channel fader, crossfader curve
+    channel fader, crossfader curve, master headroom
     fx_beat_process  Beat FX, when routed to this deck or still ringing (else the old path, untouched)
-  soft clip, master headroom
+  editor_preview     the grid editor's track and metronome
+  sampler_render     the sample pads
+  limiter_run        on the master and on the cue bus, the same delay (OFF: soft clip, no delay)
+  headphone mix      cue bus and master, both limited (OFF: with its own soft clip)
   engine_arrange     stereo / split cue / 4 channels / two devices
 ```
 
 The UI reads deck positions through a seqlock (`ui_seq`) so the waveforms
 never tear, and sends commands by writing deck fields that the audio
 thread picks up at the next sub-block.
+
+**Limiter** (`limiter.c`; `g_eng.limiter`, setting `limiter`, missing =
+1). A stereo-linked peak limiter: ceiling -1 dBFS (`LIM_CEILING`, sample peaks;
+peaks between samples can reach about 1 dB more), 1.8 ms lookahead.
+- *Gain:* the smallest gain needed in the last lookahead + 12 ms (a sliding
+  minimum), then the release, then two box averages that together span the
+  lookahead. Each average only holds gains at or below what the peak needs, so
+  the output cannot pass the ceiling; the clamp after it is a safety
+  (`limlog` shows whether it ever acted).
+- *Hold:* 12 ms, longer than half a period of 42 Hz, so the gain stands still
+  through a steady bass note.
+- *Release:* a fast stage (80 ms) and a slow one that learns a loud passage in
+  80 ms and forgets it in 800 ms; the lower gain of the two counts, so it
+  doesn't pump between kicks.
+- *Untouched below the ceiling:* the gain is exactly 1 there and the samples
+  are bit-identical, only late. NaN, Inf and absurd values become silence at
+  its input.
+- *Headphones:* a second instance limits the cue bus, and the headphone mix
+  blends the two limited signals. Their shares add up to 1 and the level is at
+  most 1, so the blend stays under the ceiling by itself. One limiter after the
+  blend would hold the master down in the headphones for about a second after a
+  loud cue is released; this way, with no cue on, the headphones are the master,
+  sample for sample. It doesn't run in STEREO mode.
+- *Delay:* both instances delay by the same, so every output mode (split, 4
+  channels, two devices, mono) stays aligned. The display clock, sync and the feeds don't count the 1.8 ms
+  (a tenth of a frame at 60 fps); the beats of both decks shift together.
+- *ON / OFF* crossfades over 20 ms. OFF and settled, `limiter_run()` does
+  nothing and the soft clips (master, headphone mix) play as before, sample for
+  sample. `limiter_init()` clears both when the output is opened again (device
+  or output mode); a new rate does so by itself.
+- `g_eng.lim_red` is published like `master_vu`; `limit_meter()` in `main.c`
+  turns it into `g_ui.lim_db` for the LIMIT light.
+- Everything before it is float and linear, with no limit of its own (EQ, FX,
+  filters, Beat FX, key lock), so a deck far above full scale is only turned down.
 
 ## Screen layout (any resolution)
 
@@ -320,6 +360,10 @@ view, the 16 pads of the current bank.
   for `CRATE_SCROLL` / `CRATE_NEXT` / `CRATE_PREV`: the name shows at once
   (a toast, and the sidebar row), and `source_poll()` opens the source once
   the knob has rested 0.4 s, so turning through ten crates opens one.
+  `source_follow()` scrolls the sidebar / dropdown to the highlighted source
+  when it moves to another one (compared by name, so crates added or deleted
+  above it don't count), and keeps a visible one in view when the window or
+  the list changes; otherwise the scroll is the mouse wheel's.
 - **Opening is cheap:** opening a folder or a crate touches no track file
   on the UI thread (a 5000-track crate lists in ~30 ms). Names come from the
   crate's `#EXTINF` (kept; Mixxx's metadata) or the file name; the worker
@@ -385,8 +429,16 @@ Settings > Play button quantization (`play_quant`, `g_eng.play_quant`).
 a preview end); the audio thread handles it in the first sub-block of
 `engine_render()`, after `sync_update()`: the deck's `pos` moves by the
 smallest shift (at most half a beat, compared on the finer grid for half /
-double tempo; before the track start: one beat later) so its beat phase
-equals the playing deck's. No move when the other deck is stopped, braking,
+double tempo) so its beat phase
+equals the playing deck's. A place before the track start: `pos` stays 0 and
+`Deck.pre` holds the frames still to go (at most half a fine beat, scaled so a
+deck at another tempo starts on the other deck's beat too). `deck_render()`
+counts it down at the deck's speed, silent, and plays the rest of the sub-block
+in which it runs out from exactly frame 0; without the 2 ms de-click if the
+track starts quiet (`PRE_QUIET`). Meanwhile the deck is `playing`, `cur_speed` is 0
+and `deck_beat_phase()` counts `pre`, so SYNC stays locked. Every jump, load,
+PLAY, BRAKE, backspin or platter touch clears it (a beat jump forward keeps the
+phase, one back does nothing). No move when the other deck is stopped, braking,
 spinning, scratched or coasting, when either has no grid, when the tempos
 are more than 8 % apart (`PQ_MAX_TEMPO_DIFF`), in a loop, or when both decks
 start in the same block. A moved deck re-runs `sync_update()`, restarts
@@ -394,6 +446,36 @@ WSOLA there and counts as a jump (de-click). It replaced 1.0's `play_wait`
 (silent until the next beat, SYNC only). Test builds log each move from the
 main loop (`pq_log_poll()`): `play quant: deck B shift +12.3 ms (phase lead
 0.433 / deck 0.000) sync 1`.
+
+## Quantized cues and loops (`engine.c`, `snap_beat()` / `beat_floor()`)
+With `g_eng.quantize`, CUE and new hot cues go to the beat nearest the
+playhead (`snap_beat()`), a loop starts on the beat at or just before it
+(`beat_floor()`). The grid runs on before 0:00, so near the start that beat may
+lie outside the file: a cue then stays at the playhead, a loop starts at 0
+(its length stays whole beats, so it wraps in time). A beat less than 1 ms
+(`GRID_START_EPS`) before 0:00 counts as at 0:00, as `.grid` files are rounded.
+A loop stays inside the file: `deck_beat_jump()` moves a loop and the playhead
+by fewer whole beats, or not at all, and `loop_fit_end()` moves a new or longer
+loop back by whole beats when it would end after the last frame.
+
+## SYNC: the playing deck leads (`engine.c`, `sync_roles()`)
+`Deck.sync` marks the follower; at most one deck has it. `on_air()` ranks a
+deck: 2 playing, 1 braking or backspinning, 0 stopped or a CUE preview. When the
+follower ranks higher than the leader, they swap roles:
+the playing deck gets sync 0, pll 1 and keeps its `tempo`, the other one gets
+sync 1. It never swaps back by itself. This runs every sub-block before
+`sync_update()`, and under `engine_lock` in the UI functions that move a tempo.
+Equal ranks never swap, so a cancelled brake changes nothing and two braking
+decks stay as they are; a scratched or coasting deck counts as playing. SYNC
+pressed on the higher-ranked deck (`deck_sync_toggle()`) toggles the
+other deck's SYNC, so it never moves the playing deck. `sync_update()`
+skips a track without a grid, so a loaded deck takes the tempo over once its
+track is analysed. At the range limit pll stays 1 (no common beat to lock to);
+`deck_sync_poll()` (UI thread) shows the out-of-range message once per load.
+A follower that ranks below its leader is held (`deck_sync_held()`): tempo
+fader, TEMPO 0, +-1 BPM and keyboard / gamepad nudges leave its tempo and SYNC
+alone (toast `DECK A follows deck B`; the fader's once per load), RESET SYNC
+only resets the key shift. Not held when either track has no BPM.
 
 ## MIDI jog platter: release coast (`engine.c`)
 The top platter (`JOG_TOP`, touch) drives the playhead in platter mode
@@ -408,8 +490,21 @@ and stays paused. Untouched wheel ticks during a coast and for 0.3 s after a
 release (`JOG_GRACE_SEC`) are the platter spinning on and are ignored. In a
 loop the platter target wraps with the playhead. Platter mode with no touch
 and no ticks ends after 5 s (`JOG_IDLE_CAP_SEC`). A leader in platter mode
-does not drive the follower's PLL. Test builds log every release, coast end
-and touch to `log.txt` (`jogdiag_poll()`: the audio thread hands plain
+does not drive the follower's PLL.
+
+With SHIFT held the FLX4 sends note 0x67 for the touch instead of 0x36 (and
+0x48 for CUE instead of 0x0C), so SHIFT pressed or let go mid-hold makes the
+release arrive as the other note. `midi_shift_release()` in `mapping.c` ends the
+hold then: for a note off whose own press was never seen, and for the touch also
+when nothing is mapped to that note. A press of the SHIFT note does nothing by
+itself, so SHIFT + jog stays a search. `midi_touch_clear()` ends both touches,
+and a CUE the controller holds, when it comes or goes. There is no timeout on a touch: a platter may
+be held still for as long as the DJ likes, and that sends nothing. If a release
+were lost in some other way, touching the platter again and letting go ends it.
+
+Every build logs touches (at most 20 lines per deck and second) and the deck's
+state when a load is refused because it plays. Test builds also log every
+release and coast end to `log.txt` (`jogdiag_poll()`: the audio thread hands plain
 structs through a small lock-free ring); `joglog=1` logs every block.
 
 ## Songs database (`src/songs.c`)
@@ -493,6 +588,56 @@ file name, and `nowplaying.json` / `history.jsonl` carry the same names.
   platter's target moves with it, so it keeps its place. Quantized PLAY
   restarts WSOLA from the aligned position. Test builds: the
   `wslog` script command logs pos, heard and the smoothed offset per deck.
+- **Key engine** (`Settings.key_classic`, `key_plan()` in `engine.c`,
+  `keyrb.c`): RUBBER BAND or CLASSIC. CLASSIC is the WSOLA described above,
+  bit for bit. RUBBER BAND only leaves the *pitch* to the library:
+  - **Feed.** The track is read at the deck's own speed by a 32-tap sinc
+    (`read_rs()`), so tempo, SYNC corrections, jog bends and loop wraps are in
+    the feed, exact to the sample. The shifter (`RubberBandLiveShifter`, the
+    R3 engine, medium window) then corrects the pitch by `shift / speed` (key
+    lock on) or `shift` (off): one frame out per frame in, 512 at a time. So
+    the pitch cannot follow the PLL.
+  - **Position.** The place in the track of every fed frame is kept
+    (`ring_w`); what is heard is `delay` frames behind the feed. `delay_at()`
+    models the shifter's delay by pitch, measured on clicks and drum attacks
+    (at pitch 1 `rbs_new()` measures it at start). `Deck.pos`
+    is the heard position. After a tempo or key move the feed is steered by at
+    most 1 % until it is back in place, the pitch following.
+  - **Starts.** The shifter reads about 60 ms ahead and needs about 30 ms to
+    warm up, so a start, a jump or a loop edited under what was already read
+    plays on CLASSIC (or on the plain track, if that was playing) and
+    crossfades over 512 frames (`KR_WARM`, `KR_FADE`, `KR_RUN`). `key_pump()`
+    spreads the warm-up: one block per 128 frames for both decks together, so
+    two decks jumping at once do not spike a callback. Leaving the shifter, at
+    any moment of this, keeps 512 frames of what would have played on (cover
+    and fade included) to fade out under what takes over (`key_tail()`,
+    `key_tail_plain()`; `key_tail_ws()` when CLASSIC gives way to the plain
+    track). A tail never turns back at a loop's end, and a tail still playing
+    goes on inside the next one. A loop changed ahead of the feed is simply followed
+    (`kr_loop_ok()`); behind it, the shifter starts again. A short
+    loop pressed late in the beat can end several of its lengths behind the
+    playhead: `loop_back()` goes back by whole lengths, so it stays on the beat.
+  - **Pitch 1** (`KR_DRY`): the track itself, no shifter, no CPU. Outside
+    0.6 - 1.7 times in speed or pitch, and for the platter, brake and
+    backspin: as CLASSIC. The shifter is never run at such a speed, so one at
+    or near 0 cannot reach it.
+  - **Audio thread:** all memory is allocated per deck in `fx_setup()`. The
+    library's resamplers grow their buffers when the pitch goes further than
+    ever before, so `rbs_new()` visits both limits (`RBS_PMIN`, `RBS_PMAX`)
+    first and `kr_block()` never goes past them. The
+    library's `reset()` allocates, so it is never called: the history is played
+    out. Pitches are rounded to 4096/n (0.4 cent), because its resampler
+    rebuilds a table as long as the ratio's denominator at each change. After
+    some pitch changes a block comes out a sample or so short; `rbs_run()` mends it.
+    If a shifter cannot be allocated, its deck plays on CLASSIC and Settings says so.
+  - **CPU** (i7-10700F, both decks shifted, 512-frame callback = 11.6 ms): 10 -
+    12 % on average; worst callback 35 - 45 % in a mix, 58 % seen with both decks
+    jumping every 250 ms, 66 % with other programs busy too. With callbacks of
+    64 frames a single block can take the whole budget: use CLASSIC there.
+  - Test builds: `keyengine=0|1` (1 = CLASSIC); `wslog` also logs the
+    shifter's state, pitch, warm-ups and mended blocks.
+  - Updating the library: replace the files in `third_party/rubberband/` (same
+    subset, unmodified), then measure `delay_at()` again.
 - **Effective key** (`deck_key_effective()`): the track key + the shift + (key
   lock off) `12 log2(1 + tempo)`, rounded to a semitone. The deck header
   shows it, with a small `+N` in the deck colour while shifted; the helper's
@@ -513,7 +658,8 @@ file name, and `nowplaying.json` / `history.jsonl` carry the same names.
   `ks_path` latch stay the audio thread's), toast `DECK A: RESET -- 128.00 BPM,
   8A` (BPM and / or key left out when unknown). A deck synced to the reset
   deck is unsynced in the same lock and keeps its current tempo (it may be on
-  air). A mapped MIDI tempo fader does not jump afterwards (pickup, below).
+  air), unless it is held (`deck_sync_held()`): then it stays synced and takes
+  the reset tempo. A mapped MIDI tempo fader does not jump afterwards (pickup, below).
   Beat jump +-8 (`A_JUMP_FWD_8` / `A_JUMP_BACK_8`, B the same) is
   `deck_beat_jump(d, +-8)`. Test command `deckpos` logs both decks' position in
   frames, beat length, BPM, sync, tempo and shift.
@@ -553,10 +699,13 @@ file name, and `nowplaying.json` / `history.jsonl` carry the same names.
   keyboard / gamepad nudges, Settings) and the fader is not picked up: its
   values are ignored until one lands within 1 % of the travel (0.02 x range)
   of the current tempo, or the sign of fader - tempo flips between two
-  messages (it crossed). One toast per un-pick (`DECK A: move the tempo
+  messages (it crossed; both positions are compared with the current tempo).
+  A message that repeats the fader's position is ignored, and so is every move
+  on a stopped deck that follows the playing one (`deck_sync_held()`); pickup
+  applies afterwards. One toast per un-pick (`DECK A: move the tempo
   fader to +0.00% to take over`), and log lines `mapping: tempo fader ...`.
   At start (position unknown) the first message takes over on a stopped or
-  empty deck and is subject to pickup on a playing one. Loading keeps the
+  empty deck; on a playing or synced one it only records the position. Loading keeps the
   tempo, so the state stays. Keyboard / gamepad tempo is relative and has no
   pickup. Why: no tempo jumps after a reset or a button change.
 - Test commands: `A.keyup` / `A.keydown` / `A.keyreset` / `A.keysync` /
@@ -769,7 +918,9 @@ toggles once per press: no auto-repeat while LEFT / RIGHT is held.
 - **Mapping:** filter = 0.5 + 0.5 x (stick UP amount - stick DOWN amount)
   (UP = HPF by default = Mixxx's knob right); EQ `eq[2]/eq[1]/eq[0]` = low /
   mid / high and `trim` are already 0..1 with 0.5 = unity, like Mixxx's
-  normalized parameters; round(x x 127) as JavaScript `Math.round`. Duration =
+  normalized parameters (the knob position, not the gain: `trim_gain()`, engine.c,
+  is 24 dB x (trim - 0.5), -12..+12 dB, times a linear fade from 1 at 0.06 to 0
+  at 0.02, silent below); round(x x 127) as JavaScript `Math.round`. Duration =
   `deck_length()` rounded, the same as `nowplaying.json`.
 - **Off / quit:** "nothing on air" (CC20/52 0, CC22/54 0, CC21 0, HUD CC6 0 on
   both channels, lights CC21 0 if a deck was on air), then the ports close.
@@ -787,7 +938,7 @@ per-user folder on desktops):
 | `settings.conf` | `key=value` settings |
 | `mapping.conf` | `pad plain|select BUTTON ACTION` and `midi note|cc CHANNEL NUMBER ACTION` lines |
 | `cache/*.od2` | analysis per track (BPM, grid, waveform bands, then an optional key trailer `OD2K` + int32 key 0-24 once key detection ran), keyed by path + size + mtime |
-| `cache/*.grid` | hand-edited beat grids (editor, or the A_GRID_SNAP / B_GRID_SNAP deck actions; snapping while playing aims GRID_SNAP_LATENCY_BLOCKS = 2 output blocks behind the rendered position, see `deck_grid_snap()` in `editor.c`) |
+| `cache/*.grid` | hand-edited beat grids (editor, or the A_GRID_SNAP / B_GRID_SNAP deck actions; snapping while playing aims GRID_SNAP_LATENCY_BLOCKS = 2 output blocks behind the rendered position, see `deck_grid_snap()` in `editor.c`; the snapped beat becomes beat 1, so `first_beat` can move by whole beats: the lights feed renumbers its beat count, and a roll waiting for its line starts over) |
 | `cache/*.cues` | hot cues 1-8 and the main CUE point per track, in seconds |
 | `music_dir.txt` | the folder browsed last (all versions) |
 | `keys_imported.tsv` | read only: keys Mixxx detected, `path<TAB>key 1-24` (header line `# decks4all keys_imported v1`), written by `tools/import_mixxx_keys.py` |
@@ -795,10 +946,20 @@ per-user folder on desktops):
 | `nowplaying.json` | both decks and the deck on air, rewritten (at most ~1/s) when something changes, and at least every 30 s |
 | `history.jsonl` | one line per track that went on air (audible 15 s; breaks under 4 s keep it on air) |
 | `samples/bank1..4/` | read only: sampler files, sorted by name into slots 1..16 (`OD2_SAMPLES` overrides) |
-| `log.txt` | desktop log (handheld: the launcher writes `log.txt` in the port folder) |
+| `log.txt`, `log-1.txt` .. `log-5.txt` | desktop log of this run and of the last five, newest first; renamed at start by `log_rotate()`. If `log.txt` can't be renamed (open elsewhere), the new run is added to it (handheld: the launcher writes `log.txt` in the port folder) |
 
 All saves write a temporary file and then replace the old one, so a crash
 or power loss never leaves a half-written file.
+
+**One copy per data folder (Windows).** `plat_single_instance()` runs first in
+`main()` (not in test mode), before `log.txt` or any setting is opened. It owns
+a named mutex made from the folder's real path until the process ends, so
+Windows frees it after a crash too, and a test build with its own folder is not
+blocked by a normal one. The owner's process id is in a small shared memory
+block next to it: a new copy also waits for that process to be gone, because
+the lock goes before its files and ports. If the older copy stays, a message box
+asks (Try Again is the default); the older window is not raised, as that could
+put it over the message. If the guard itself fails, the app starts.
 
 ## Testing
 
@@ -816,10 +977,10 @@ No audio or video hardware needed; runs faster than real time.
 `eqlow=`, `killhi` / `killmid` / `killlow`, `jog=`). Others: `xfade=`,
 `xcurve=`, `skin=`, `shot=FILE.png`, `browser=1`, `settings=1`,
 `setsel=N`, `subsel=N`, `press=BUTTON`, `release=BUTTON`, `midi=B0_14_7F`,
-`outmode=`, `pflA=1`, `pflB=1`, `hpauto=0/1`, `kbhints=0/1`, `select=1` (hold SELECT), `bpmrange=K` (0 AUTO, K = 50+10K .. 2x), `waitlib` (wait for analysis), `stickAx=` / `stickAy=` / `stickBx=` / `stickBy=` (fake stick positions, -1..1), `fxstate`, `bfxstate` (the Beat FX unit and each deck's slot: busy, energy of its effect signal), `bfxbusy`, `setlog` / `setlog=4` (the settings rows / the effects page as shown), `setpress=N` (pad button N on the settings pages), `map=LBBAA` (layer L, button BB, action AA, e.g. `map=312`), `cuemix=`, `cuelvl=`, `mono`, `pq`,
+`outmode=`, `pflA=1`, `pflB=1`, `hpauto=0/1`, `kbhints=0/1`, `select=1` (hold SELECT), `bpmrange=K` (0 AUTO, K = 50+10K .. 2x), `waitlib` (wait for analysis), `stickAx=` / `stickAy=` / `stickBx=` / `stickBy=` (fake stick positions, -1..1), `fxstate`, `bfxstate` (the Beat FX unit and each deck's slot: busy, energy of its effect signal), `bfxbusy`, `limiter=0/1` (as the Settings row), `limlog` (the limiter's delay, reduction, and what its safety clamp caught), `setlog` / `setlog=4` (the settings rows / the effects page as shown), `setpress=N` (pad button N on the settings pages), `map=LBBAA` (layer L, button BB, action AA, e.g. `map=312`), `cuemix=`, `cuelvl=`, `mono`, `pq`,
 `fxAu` / `fxAd` / `fxBu` / `fxBd`, `hpfA` / `hpfB`, `editor=N`, `edseek=`,
 `edshift=`, `edbpm=`, `edbeat`, `edzoom=`, `edlog`, `edclose`, `state`,
-`vols`, `bench=FRAMES`, `act=KEY` (press + release) / `act=KEY=1` / `act=KEY=0` (hold / release) / `act=KEY=0..127` (knobs; `64+-n` for jog wheels), any `mapping.conf` action, e.g. `act=SMP_1`, `learn=KEY` (MIDI learn), `mapsave`, `esc` (Esc in the deck window), `maplist` (the mapping menu as shown), `mapstep=N` (move its selection N rows), `sub=N` (Settings page: 1 mapping, 2 audio routing, 3 credits, 4 effects), `uistate` (log what is open), `cues` (log cue points), `grid` (log both decks' grids and `.grid` files), `load=0/1` (reload a deck's track), `smp` (sampler stats), `np` (log `nowplaying.json`). Helper window: `helper=0/1` (creates it in test mode too; the dummy video driver allows the window, else it draws offscreen), `hview=0/1` (songs / samples), `hsearch=TEXT`, `hsize=WxH`, `hshot=FILE.bmp`, `hlog` (view, size, filter, selection, visible rows, deck paths), and synthetic input sent to it: `hkey=NAME` (SDL key name, e.g. `Down`, `Escape`, `Tab`), `htext=TEXT`, `hclick=XxY`, `hdbl=XxY`, `hwheel=N`, `focus` (= F3), `findkey` (= Ctrl+F). Mouse on the helper: `hdown=XxY` / `hup=XxY` / `hmove=XxY` (press, release, move: drags), `hrclick=XxY` (right-click), `hmods=ctrl|shift|ctrl+shift|none` (modifiers for the next clicks and keys). Crates: `crate=NAME` (create), `crename=OLD|NEW`, `cdel=NAME`, `cadd=NAME|PATH|PATH...`, `csel=NAME` / `csel=folders` (open a source), `csort=artist|title|bpm|key|length|rating|none` (a trailing `-` sorts descending), `cdrop=XxY|PATH|PATH...` (an Explorer drop on the helper at XxY), `clog` (source, counts, the crate list), `ccat=NAME` (the `.m3u8` as on disk, then as read back), `cfname=NAME` (its safe file name), `setsave` (write `settings.conf` now), `libwait=MS` (up to MS ms of real time for the library worker, applying what it read; `waitlib` waits until it is done); `csel` logs how long the UI thread took. `OD2_SCRIPT=@FILE` reads the script from a file (one command per line, `#` comments). Brake: `brakems=N` (set
+`vols`, `bench=FRAMES`, `act=KEY` (press + release) / `act=KEY=1` / `act=KEY=0` (hold / release) / `act=KEY=0..127` (knobs; `64+-n` for jog wheels), any `mapping.conf` action, e.g. `act=SMP_1`, `learn=KEY` (MIDI learn), `mapsave`, `esc` (Esc in the deck window), `maplist` (the mapping menu as shown), `mapstep=N` (move its selection N rows), `sub=N` (Settings page: 1 mapping, 2 audio routing, 3 credits, 4 effects), `uistate` (log what is open), `cues` (log cue points), `grid` (log both decks' grids and `.grid` files), `load=0/1` (reload a deck's track), `smp` (sampler stats), `np` (log `nowplaying.json`). Helper window: `helper=0/1` (creates it in test mode too; the dummy video driver allows the window, else it draws offscreen), `hview=0/1` (songs / samples), `hsearch=TEXT`, `hsize=WxH`, `hshot=FILE.bmp`, `hlog` (view, size, filter, selection, visible rows, deck paths), and synthetic input sent to it: `hkey=NAME` (SDL key name, e.g. `Down`, `Escape`, `Tab`), `htext=TEXT`, `hclick=XxY`, `hdbl=XxY`, `hwheel=N` / `hwheel=N@XxY` (with the mouse there), `focus` (= F3), `findkey` (= Ctrl+F). Mouse on the helper: `hdown=XxY` / `hup=XxY` / `hmove=XxY` (press, release, move: drags), `hrclick=XxY` (right-click), `hmods=ctrl|shift|ctrl+shift|none` (modifiers for the next clicks and keys). Crates: `crate=NAME` (create), `crename=OLD|NEW`, `cdel=NAME`, `cadd=NAME|PATH|PATH...`, `csel=NAME` / `csel=folders` (open a source), `csort=artist|title|bpm|key|length|rating|none` (a trailing `-` sorts descending), `cdrop=XxY|PATH|PATH...` (an Explorer drop on the helper at XxY), `clog` (source, counts, the crate list), `ccat=NAME` (the `.m3u8` as on disk, then as read back), `cfname=NAME` (its safe file name), `setsave` (write `settings.conf` now), `libwait=MS` (up to MS ms of real time for the library worker, applying what it read; `waitlib` waits until it is done); `csel` logs how long the UI thread took. `OD2_SCRIPT=@FILE` reads the script from a file (one command per line, `#` comments). Brake: `brakems=N` (set
 `brake_ms`), `A.brake` (= A_BRAKE), `spdlog=1` (log speed, playing and
 position every block while a deck brakes, and the reason for any silent
 block). Lights: `ledfake=NAME` (a fake output that logs every message as

@@ -15,6 +15,39 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
 
 ## Unreleased
 
+### Mixing
+- **Limiter**, on by default (Settings > Limiter, key `limiter`), on the master
+  and on the headphones. It is the last thing on the master, after both decks, the Beat FX and the
+  samples, and turns the level down just before a peak would pass -1 dBFS.
+  **LIMIT** under the Beat FX line lights up with the reduction in dB (red from
+  6 dB: time to turn the trims down). Below that level nothing is touched. It
+  looks 1.8 ms ahead, so the sound comes out 1.8 ms later. The headphone cue has
+  its own limiter, just as late, so it stays aligned, and a loud cued deck
+  doesn't turn the master down, on the speakers or in the headphones. OFF gives the old soft clip,
+  with no delay. The channel meters show each deck before the master, so they
+  can still go red.
+  *Why:* the soft clip squared off the peaks, so hot trims distorted (a 50 Hz
+  tone 12 dB over: 35 % distortion, with the limiter under 0.01 %).
+- **TRIM goes from -12 to +12 dB**, the same per turn on both sides, with 0 dB
+  at 12 o'clock. Only the very end on the left fades to silence (the deck screen
+  shows TRIM MUTE). **Positions left of centre are louder than before:** 9
+  o'clock is now about -7 dB, it was about -37 dB. 12 o'clock and the right side
+  are unchanged. *Why:* the left side fell to -60 dB, too steep to set a level.
+- **Key engine** (Settings > Key engine, key `key_engine`): key lock and key
+  shift now run on the Rubber Band Library (**RUBBER BAND**, the default).
+  **CLASSIC** is the old engine, unchanged to the bit; you can switch between
+  them while a track plays. PLAY, cues, jumps and loops still start at once,
+  and beats stay where they belong: within about 0.5 ms on average of a deck
+  without key lock at the usual tempos and keys (1 - 3 ms with the tempo moved
+  by 30 % or more). It needs more of the processor (about 6 % of one core per
+  deck on a 2020 desktop PC, and for a moment up to about 60 % of the time an
+  audio block has when both decks jump around at once), only while a deck's
+  pitch is actually being corrected. On Linux ARM handhelds CLASSIC is the default.
+  *Why:* after a key change, music wobbled like an old vinyl record. The old
+  engine pastes the sound together from pieces too short for bass notes, and
+  their pitch swung by up to 97 cents (nearly a semitone); now it
+  stays within half a cent.
+
 ### Library
 - **Music videos and other formats (Windows).** MP4 and M4A (AAC), AAC,
   WMA, WebM, Opus and Ogg files now show in BROWSE and the helper, load on a
@@ -45,6 +78,67 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
   centre channel were missing. Mono and stereo files play exactly as before.
 - A stream that changes format part-way (rare: some joined AAC files) stops
   at that point with a log line instead of playing at the wrong speed.
+- **The crate list follows the crate knob.** With more crates than fit in the
+  library window's sidebar, turning the knob (or CRATE_NEXT / CRATE_PREV) past
+  the last visible one now scrolls the list, as the song list already did. The
+  dropdown of the narrow window does the same, and opens on the current crate.
+  The mouse wheel still scrolls freely. *Why:* the highlighted crate was off
+  screen, so you could not see where the knob was.
+
+### Fixes
+- **SHIFT pressed while holding the platter no longer freezes the deck**
+  (DDJ-FLX4). The controller then reports the release as another note, so the
+  deck thought it was still held: silent, not playing on, and refusing a new
+  track because it was "playing". Either note now lets go, with no change to the
+  mapping; the same for CUE held for a preview. A controller that disconnects
+  lets go of both platters and of CUE too. *Why:* it could stop a deck in the middle of a set.
+- **With SYNC on, the playing song leads.** When the deck with SYNC plays and
+  the other one stops (or starts to brake or backspin), SYNC moves over to the
+  stopped deck and the playing one keeps its tempo. So a newly loaded track follows the song on air, and nothing
+  you do on a stopped deck (load, tempo, grid) changes the playing song's BPM.
+  SYNC pressed on the playing deck then switches it on or off for the stopped one.
+  On a stopped deck that follows the playing one, the tempo fader, TEMPO 0,
+  BPM +-1 and keyboard or gamepad tempo do nothing until that deck plays, and a
+  message says so. RESET SYNC only resets its key; on the playing deck it resets
+  that deck, and the stopped one follows. SYNC stays on, so the next track
+  follows too; only the SYNC button switches it off. *Why:* after mixing
+  into the synced deck, the next load pulled the playing song to the new track's
+  BPM.
+- **CUE and hot cues can be set at the very start of a song.** When the nearest
+  beat would lie before the start of the file, the cue goes where the playhead
+  is. A loop pressed in that first partial beat now starts at the start of the
+  file, not at the next beat. *Why:* in songs that begin just after a beat, the
+  cue jumped to the second beat.
+- **Quantized PLAY no longer skips the first kick.** PLAY pressed a little early
+  from a cue at the start of a song: the deck waits, silent, for at most half a
+  beat, then plays from 0:00 on the other deck's beat. PLAY, CUE or a touch of the
+  platter ends the wait. *Why:* it started up to a beat into the song.
+- **A loop can no longer leave the song.** A beat jump in a loop moves it only by
+  as many whole beats as fit before the start or the end of the file, and says so
+  when there is no room at all. LOOP or loop x2 in the last beats moves the loop
+  back so that it fits. *Why:* a jump back near the start looped silence, and a
+  loop past the end never came round, so the song just ended.
+- **GRID SNAP also sets beat 1.** The beat you snap on becomes beat 1 of a bar,
+  with the red line, and the bars are counted from there both ways; the beats
+  land where they did before. Undo brings the old bars back too. Snap on the
+  "one". Grids saved earlier stay as they are. *Why:* the beat was right after a
+  snap, but the red line stayed on the wrong beat.
+- **SYNC with a tempo out of range plays steady** at the range limit (its speed
+  swung by up to 3 %), and a message says so when the track is loaded.
+- **The tempo fader no longer takes over by mistake** when it had not really
+  passed the deck's tempo, or only repeated its position.
+- **Only one copy runs at a time (Windows).** Starting Redwave again while an
+  older copy is still closing waits for it (up to 5 s) and then starts. If the
+  older one stays, a message offers to try again, or to start a second copy
+  anyway. Each data folder counts by itself.
+  *Why:* two copies both react to the controller and write the same files.
+- **The logs of the last runs are kept:** on a computer, `log.txt` becomes
+  `log-1.txt` at the next start, up to `log-5.txt`. It now also says when a
+  platter is touched and let go, and why a deck refused a track. *Why:*
+  restarting after a problem used to erase the log that explained it.
+- **Settings are kept when you close the window with the page open.** Closing
+  with X while Settings (or its Effects or Audio routing page) was on screen
+  lost the changes made there. *Why:* they were only saved on leaving the page.
 
 ### Known limits
 - The surround downmix goes by the number of channels and the usual channel
@@ -162,7 +256,8 @@ does and why; the ones marked (1.1.0) came with 1.1.0.
 ## TRIM per deck
 
 - **What:** a TRIM / gain knob per deck over MIDI (fully left silent,
-  centre 0 dB, fully right +12 dB).
+  centre 0 dB, fully right +12 dB; the left side changed since, see
+  *Unreleased*).
 - **Why:** set each track's level with the TRIM knob and keep the channel
   faders for mixing.
 
@@ -182,8 +277,8 @@ does and why; the ones marked (1.1.0) came with 1.1.0.
 
 ## Grid snap + undo
 
-- **What:** "beat on the playhead" puts the beat grid on the current play
-  position, and an undo takes the last snap back (A_GRID_SNAP / A_GRID_UNDO,
+- **What:** "beat 1 on the playhead" puts the beat grid on the current play
+  position, with beat 1 there (since after 1.1.0, see *Unreleased*), and an undo takes the last snap back (A_GRID_SNAP / A_GRID_UNDO,
   B the same; for example on SHIFT + LOAD). The edited grid is saved like
   the grid editor's.
 - **Why:** fixing a beat grid live, from the controller.

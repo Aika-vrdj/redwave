@@ -4,6 +4,10 @@ Everything builds from one `Makefile`. The handheld, Linux and Windows
 packages are made on Linux (Debian/Ubuntu commands shown); the macOS app is
 made on a Mac.
 
+One file is C++ (`src/rbshift.cpp`, the Rubber Band Library), so each build also
+needs the C++ compiler that goes with its C compiler. The C++ runtime is linked
+statically in the Windows and handheld builds.
+
 ## Quick desktop build (any Linux, for development)
 
     sudo apt install build-essential libsdl2-dev
@@ -13,7 +17,7 @@ made on a Mac.
 
 ## Handheld (PortMaster, aarch64)
 
-    sudo apt install gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu zip
+    sudo apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu zip
     make port                         # -> dist/decks4all-1.0-PortMaster.zip
 
 `cross/` holds the SDL2 headers and an aarch64 `libSDL2-2.0.so.0` to link
@@ -36,7 +40,7 @@ package (2.0.18 or newer).
 
 ## Windows (x64), cross-compiled on Linux
 
-    sudo apt install gcc-mingw-w64-x86-64 zip
+    sudo apt install gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 zip
     make fetch-sdl-windows            # once: SDL2 MinGW development files into cross/windows/
     make windows                      # -> build/win/redwave.exe, dist/redwave-1.1.0-Windows.zip
 

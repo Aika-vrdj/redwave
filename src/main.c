@@ -4,6 +4,8 @@
 /* decks4all: entry point, pad input, frame loop, offline test mode. */
 #define _GNU_SOURCE
 #include "od2.h"
+#include "keyrb.h"
+#include "rbshift.h"
 #include "plat.h"
 #include "../third_party/stb_image_write.h"
 #include <math.h>
@@ -106,6 +108,7 @@ static void pq_log_poll(void) {
         if (s == seen[k]) continue;
         seen[k] = s;
         od2_log("play quant: deck %c shift %+.1f ms (phase lead %.3f / deck %.3f) sync %d", 'A' + k, d->pq_ms, d->pq_pl, d->pq_pd, d->pq_sync);
+        if (d->pq_wait > 0) od2_log("play quant: deck %c waits %.1f ms, then plays from 0:00", 'A' + k, d->pq_wait);
     }
 #endif
 }
@@ -130,7 +133,12 @@ static void load_to(int k) {
         od2_log("load: refused, missing %s", e->path);
         return;
     }
-    if (d->playing) { ui_toast("DECK %c is playing -- pause it to load", 'A' + k); return; }
+    if (d->playing) {
+        ui_toast("DECK %c is playing -- pause it to load", 'A' + k);
+        od2_log("load: refused, deck %c is playing (playing %d, touch %d, follow %d, speed %.3f, brake %d, preview %d, at %.1f s)", 'A' + k,
+                d->playing, d->mj_touch, d->mj_follow, d->cur_speed, d->brake, d->cue_preview, deck_seconds(d));
+        return;
+    }
     Track *t = e->named ? track_load_named(e->path, g_eng.rate, g_cache, e->artist, e->title)   /* a crate's names */
                         : track_load(e->path, g_eng.rate, g_cache);
     deck_load(d, t);
@@ -469,6 +477,13 @@ static float reach_scale(int a, float v) {
 }
 
 /* continuous controls, every frame */
+/* the LIMIT light: the limiter's reduction in dB, up at once, down 8 dB a second */
+static void limit_meter(float dt) {
+    float r = g_eng.lim_red; g_eng.lim_red = 0;
+    if (r > 0.9999f) r = 0.9999f;
+    g_ui.lim_db = fmaxf(r > 0 ? -20 * log10f(1.f - r) : 0, fmaxf(g_ui.lim_db - 8 * dt, 0));
+}
+
 static void continuous(float dt) {
     Uint32 now = SDL_GetTicks();
     float st[4] = { axis(0), axis(1), axis(2), axis(3) };
@@ -512,6 +527,7 @@ static void continuous(float dt) {
         float v = d->vu; d->vu = 0;
         g_ui.vu[k] = fmaxf(v, g_ui.vu[k] * powf(0.05f, dt));
     }
+    limit_meter(dt);
     if (g_ed.open && !g_ui.settings) editor_continuous(dt, st);
     else if (g_ui.settings && g_ui.sub) {
         if (g_ui.map_wait && SDL_GetTicks() > g_ui.map_wait_until) { g_ui.map_wait = 0; ui_toast("No button pressed -- nothing changed"); }
@@ -531,7 +547,7 @@ static void continuous(float dt) {
             if (g_held[b] && now - g_down_at[b] > 350 && now - g_repeat_at[b] > 120) {
                 g_repeat_at[b] = now;
                 if (b <= B_DOWN) g_ui.set_sel = (g_ui.set_sel + (b == B_UP ? NSETTINGS - 1 : 1)) % NSETTINGS;
-                else if (g_ui.set_sel != SET_FEEDS && g_ui.set_sel != SET_LEDS)   /* on / off: once per press */
+                else if (g_ui.set_sel != SET_FEEDS && g_ui.set_sel != SET_LEDS && g_ui.set_sel != SET_LIMITER && g_ui.set_sel != SET_KEYENG)   /* on / off: once per press */
                     settings_change(g_ui.set_sel, b == B_LEFT ? -1 : 1);
             }
     } else if (g_ui.browser) {
@@ -1088,6 +1104,8 @@ static void run_cmd(const char *c) {
         const Deck *dd = &g_eng.deck[k]; if (!dd->track) continue;
         od2_log("wslog: %c ws %d  pos %.1f  heard %.1f (%+.2f ms)  smoothed offset %+.2f ms", 'A' + k, dd->ws_active, dd->pos, dd->ws_heard,
                 dd->ws_active ? (dd->ws_heard - dd->pos) / dd->track->rate * 1000 : 0.0, dd->ws.off_s / dd->track->rate * 1000);
+        if (dd->kr) od2_log("wslog: %c shifter state %d  pitch %.5f  warm-ups %u  blocks %u  complaints %ld", 'A' + k, dd->kr->state, dd->kr->p,
+                dd->kr->n_warm, dd->kr->n_blocks, (long)rbs_complaints(dd->kr->sh));
     }
     else if (IS("np")) {                              /* log the current nowplaying.json */
         char p[1100], l[4096] = ""; snprintf(p, sizeof p, "%s/nowplaying.json", g_data);
@@ -1129,9 +1147,17 @@ static void run_cmd(const char *c) {
     }
     else if (IS("shot")) screenshot(eq + 1);
     /* helper window: helper=0/1, hview=0/1, hsearch=TEXT, hsize=WxH, hshot=FILE.bmp, hlog,
-     * hkey=NAME (an SDL key name, sent to the helper), htext=TEXT, hclick=XxY, hdbl=XxY, hwheel=N */
+     * hkey=NAME (an SDL key name, sent to the helper), htext=TEXT, hclick=XxY, hdbl=XxY, hwheel=N or N@XxY */
     else if (IS("helper")) { if (v && !helper_exists()) helper_open(NULL); helper_show((int)v); }
     else if (IS("hview")) helper_set_view((int)v);
+    else if (IS("limiter")) { if (g_set.limiter != !!(int)v) settings_change(SET_LIMITER, 1); }   /* as the Settings row */
+    else if (IS("keyengine")) { if (g_set.key_classic != ((int)v == 1)) settings_change(SET_KEYENG, 1); }   /* 0 Rubber Band, 1 CLASSIC, as the Settings row */
+    else if (IS("limlog")) {
+        float over, g; int dl = engine_limiter_info(1, &over, &g);
+        od2_log("limlog: headphone cue: delay %d frames, gain %.2f dB, safety clamp caught %.9f", dl, g > 0 ? 20 * log10f(g) : 0, over);
+        dl = engine_limiter_info(0, &over, &g);
+        od2_log("limlog: t %.4f limiter %d, delay %d frames, reduction %.2f dB, safety clamp caught %.9f", g_test_now, g_set.limiter, dl, g_ui.lim_db, over);
+    }
     else if (IS("brakems")) { int ms = v < 0 ? 0 : v > 5000 ? 5000 : (int)v; g_set.brake_ms = ms; g_eng.brake_ms = ms; }
     else if (IS("spdlog")) g_spdlog = (int)v;
     else if (IS("joglog")) g_joglog = (int)v;
@@ -1288,6 +1314,8 @@ static void run_cmd(const char *c) {
         } else if (c[1] == 't') {
             ev.type = SDL_TEXTINPUT; ev.text.windowID = id; snprintf(ev.text.text, sizeof ev.text.text, "%s", eq + 1);
         } else if (c[1] == 'w') {
+            const char *at = strchr(eq, '@');             /* hwheel=N@XxY: with the mouse there (else where it is) */
+            if (at && sscanf(at + 1, "%dx%d", &x, &y) == 2) helper_test_mouse(x, y);
             ev.type = SDL_MOUSEWHEEL; ev.wheel.windowID = id; ev.wheel.y = (Sint32)v;
         } else {
             if (sscanf(eq + 1, "%dx%d", &x, &y) != 2) return;
@@ -1295,6 +1323,7 @@ static void run_cmd(const char *c) {
             ev.button.state = SDL_PRESSED; ev.button.clicks = c[1] == 'd' ? 2 : 1; ev.button.x = x; ev.button.y = y;
         }
         if (!helper_event(&ev)) od2_log("test: %s not taken by the helper", c);
+        helper_test_mouse(-1, -1);
         if (ev.type == SDL_MOUSEBUTTONDOWN) { ev.type = SDL_MOUSEBUTTONUP; ev.button.state = SDL_RELEASED; helper_event(&ev); }   /* a whole click */
     }
     else if (IS("editor")) { int ti = -1; for (int i = 0, c = 0; i < g_lib.n; i++) if (g_lib.e[i].kind == LIB_TRACK && c++ == (int)v) { ti = i; break; }
@@ -1345,7 +1374,7 @@ static int run_test(void) {
     SDL_Init(0);
     { int w = 720, h = 720; env_res(&w, &h); screen_pick(w, h); }
     setup_paths(NULL);
-    engine_open(envi("OD2_RATE", 44100), 512, 1);
+    engine_open(envi("OD2_RATE", 44100), envi("OD2_BLOCK", 512), 1);
     sampler_init(g_data, g_eng.rate);
     nowplaying_init(g_data);
     load_settings();
@@ -1392,7 +1421,8 @@ static int run_test(void) {
     int arr_ch = envi("OD2_ARR_CH", 2);
     FILE *arr = getenv("OD2_WAV_ARR") ? fopen(getenv("OD2_WAV_ARR"), "wb") : NULL;
     if (arr) { char h[44] = {0}; fwrite(h, 1, 44, arr); }
-    float buf[512 * 2]; int16_t s16[512 * 2];
+    int blk = envi("OD2_BLOCK", 512); if (blk < 64) blk = 64; if (blk > 4096) blk = 4096;   /* the callback size under test */
+    static float buf[4096 * 2]; static int16_t s16[4096 * 2];
     double t = 0, next_log = 0; int ci = 0; long frames_out = 0; int silent_blocks = 0, playing_blocks = 0;
     while (t < dur) {
         while (ci < nc && cmds[ci].t <= t) run_cmd(cmds[ci++].c);
@@ -1406,13 +1436,13 @@ static int run_test(void) {
         midiout_frame(t);
         feeds_frame(t);                               /* stream feeds (feedfake in tests) */
         static int was_playing[2];
-        engine_render(buf, 512);
-        jogdiag_poll(t + 512.0 / g_eng.rate);         /* jog diagnostics (test builds): release / coast lines */
+        engine_render(buf, blk);
+        jogdiag_poll(t + (double)blk / g_eng.rate);         /* jog diagnostics (test builds): release / coast lines */
         for (int k = 0; k < 2 && g_spdlog; k++) {   /* spdlog: every block of a brake, and the one after */
             static int was_brake[2];
             const Deck *d = &g_eng.deck[k];
             if (d->brake || was_brake[k])
-                od2_log("spd: t %.4f %c speed %.4f playing %d brake %d pos %.4f s", t + 512.0 / g_eng.rate, 'A' + k,
+                od2_log("spd: t %.4f %c speed %.4f playing %d brake %d pos %.4f s", t + (double)blk / g_eng.rate, 'A' + k,
                         d->cur_speed, d->playing, d->brake, d->track ? d->pos / d->track->rate : 0.0);
             was_brake[k] = d->brake;
         }
@@ -1421,7 +1451,7 @@ static int run_test(void) {
             const Deck *d = &g_eng.deck[k], *o = &g_eng.deck[!k];
             if (d->mj_follow || was_follow[k])
                 od2_log("jog: t %.4f %c follow %d coast %d touch %d playing %d speed %.4f pos %.1f target %.1f brake %d ws %d | %c speed %.4f pll %.4f",
-                        t + 512.0 / g_eng.rate, 'A' + k, d->mj_follow, d->mj_coast, d->mj_touch, d->playing, d->cur_speed, d->pos, d->mj_target,
+                        t + (double)blk / g_eng.rate, 'A' + k, d->mj_follow, d->mj_coast, d->mj_touch, d->playing, d->cur_speed, d->pos, d->mj_target,
                         d->brake, d->ws_active, 'A' + !k, o->cur_speed, o->pll);
             was_follow[k] = d->mj_follow;
         }
@@ -1434,23 +1464,24 @@ static int run_test(void) {
             was_playing[k] = d->playing;
         }
         float pk = 0;
-        for (int i = 0; i < 1024; i++) { float v = buf[i]; if (fabsf(v) > pk) pk = fabsf(v); s16[i] = (int16_t)lrintf(v * 32767); }
+        for (int i = 0; i < blk * 2; i++) { float v = buf[i]; if (fabsf(v) > pk) pk = fabsf(v); s16[i] = (int16_t)lrintf(v * 32767); }
         if (g_eng.deck[0].playing || g_eng.deck[1].playing) {
             playing_blocks++;
             if (pk < 1e-4f) { silent_blocks++; if (g_spdlog) od2_log("test: silent block at t %.4f (A brake %d touch %d, B brake %d)", t, g_eng.deck[0].brake, g_eng.deck[0].mj_touch, g_eng.deck[1].brake); }
         }
-        if (wav) fwrite(s16, 2, 1024, wav);
+        if (wav) fwrite(s16, 2, (size_t)blk * 2, wav);
         if (arr) {                                    /* the device-arranged output, OD2_WAV_ARR channels */
-            static float ab[512 * 8]; static int16_t a16[512 * 8];
-            engine_arrange(ab, buf, engine_cue_buffer(), 512, arr_ch);
-            for (int i = 0; i < 512 * arr_ch; i++) a16[i] = (int16_t)lrintf(fmaxf(-1.f, fminf(1.f, ab[i])) * 32767);
-            fwrite(a16, 2, (size_t)512 * arr_ch, arr);
+            static float ab[4096 * 8]; static int16_t a16[4096 * 8];
+            engine_arrange(ab, buf, engine_cue_buffer(), blk, arr_ch);
+            for (int i = 0; i < blk * arr_ch; i++) a16[i] = (int16_t)lrintf(fmaxf(-1.f, fminf(1.f, ab[i])) * 32767);
+            fwrite(a16, 2, (size_t)blk * arr_ch, arr);
         }
-        frames_out += 512;
-        t += 512.0 / g_eng.rate;
-        if (g_fake_on) continuous((float)(512.0 / g_eng.rate));   /* stick tests: run the stick handling */
+        frames_out += blk;
+        t += (double)blk / g_eng.rate;
+        if (g_fake_on) continuous((float)((double)blk / g_eng.rate));   /* stick tests: run the stick handling */
         apply_pending_cues();                         /* as the app's frame loop does */
         nowplaying_poll(t);
+        deck_sync_poll();
         pq_log_poll();
         ratings_poll(t);                              /* the ratings file: its stamp every 5 s */
         save_moved_cues();
@@ -1464,6 +1495,7 @@ static int run_test(void) {
                     deck_bpm(A) > 0 ? e * 60000 / deck_bpm(A) : 0, B->pll);
         }
         for (int k = 0; k < 2; k++) { g_ui.vu[k] = fmaxf(g_eng.deck[k].vu, g_ui.vu[k] * 0.9f); g_eng.deck[k].vu = 0; }
+        if (!g_fake_on) limit_meter((float)((double)blk / g_eng.rate));   /* (else continuous() did) */
     }
     while (ci < nc && !g_quit) run_cmd(cmds[ci++].c);
     od2_log("test: ran to t %.2f of %.2f s%s", t, dur, g_quit ? " (quit)" : "");
@@ -1498,6 +1530,28 @@ static int run_test(void) {
     return 0;
 }
 
+/* log.txt of the last run becomes log-1.txt, that one log-2.txt ... up to log-5.txt (the oldest
+ * goes). Only as far as the first free number, so a gap never pushes an old log out. Returns 1
+ * when log.txt is free for a new log, 0 when it could not be moved (then the log goes on in it). */
+#define LOG_KEEP 5
+#ifdef _WIN32
+#define LOG_NONE "NUL"
+#else
+#define LOG_NONE "/dev/null"
+#endif
+static int log_rotate(const char *dir) {
+    char a[1100], b[1100]; struct stat st; int n = 1;
+    snprintf(a, sizeof a, "%s/log.txt", dir);
+    if (stat(a, &st) != 0) return 1;
+    for (; n < LOG_KEEP; n++) { snprintf(a, sizeof a, "%s/log-%d.txt", dir, n); if (stat(a, &st) != 0) break; }
+    for (; n > 0; n--) {
+        snprintf(b, sizeof b, "%s/log-%d.txt", dir, n);
+        if (n > 1) snprintf(a, sizeof a, "%s/log-%d.txt", dir, n - 1); else snprintf(a, sizeof a, "%s/log.txt", dir);
+        if (plat_move_file(a, b) != 0) return 0;
+    }
+    return 1;
+}
+
 /* ---- device -------------------------------------------------------------- */
 
 int main(int argc, char **argv) {
@@ -1512,15 +1566,19 @@ int main(int argc, char **argv) {
         else if (argv[i][0] != '-') arg_music = argv[i];
     }
     g_desktop = plat_desktop();
+    const char *guard = NULL;
     if (g_desktop) {                               /* log next to the settings, not the terminal */
         char d[1024], p[1100];
         const char *e = getenv("OD2_DATA");
         if (e && *e) snprintf(d, sizeof d, "%s", e); else plat_data_dir(d, sizeof d);
-        plat_mkdir(d); snprintf(p, sizeof p, "%s/log.txt", d);
-        if (!getenv("OD2_LOG_STDERR")) freopen(p, "w", stderr);
+        plat_mkdir(d);
+        if (!plat_single_instance(d, APP_TITLE, &guard)) return 0;   /* before the log and the settings are touched */
+        snprintf(p, sizeof p, "%s/log.txt", d);
+        if (!getenv("OD2_LOG_STDERR") && !freopen(p, log_rotate(d) ? "w" : "a", stderr)) freopen(LOG_NONE, "w", stderr);   /* (locked by another program: no log) */
         setvbuf(stderr, NULL, _IOLBF, 0);
     }
     od2_log(APP_NAME " %s, a modified decks4all (%s)", OD2_VERSION, g_desktop ? "desktop" : "handheld");
+    if (guard) od2_log("%s", guard);
     g_start = now_seconds();
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
@@ -1749,6 +1807,7 @@ int main(int argc, char **argv) {
         if (dt > 0.1f) dt = 0.1f;
         continuous(dt);
         nowplaying_poll(now);
+        deck_sync_poll();
         pq_log_poll();
         ratings_poll(now);                             /* the ratings file: its stamp every 5 s (the lists redraw on ratings_gen()) */
         save_moved_cues();
@@ -1790,6 +1849,7 @@ int main(int argc, char **argv) {
                 if (fx_beat_busy(&d->bfx)) busy = 1;  /* a Beat FX tail still ringing */
                 if (d->track && atomic_load(&d->track->decode_state) == 0) busy = 1;
             }
+            if (g_ui.lim_db > 0) busy = 1;            /* the LIMIT light is on its way down */
             if (!busy && g_ed.t && atomic_load(&g_ed.t->decode_state) == 0) busy = 1;
             if (!busy && g_ui.browser && !atomic_load(&g_lib.done)) busy = 1;
             if (!busy && feeds_on() && sampler_playing_mask()) busy = 1;   /* sampler feed: see each sample start and stop */
@@ -1828,7 +1888,8 @@ int main(int argc, char **argv) {
     if (g_ui.sub == 1) mapping_save();
     if (g_desktop) win_store(win);
     helper_close();
-    if (helper_settings_changed() | g_win_changed | settings_take_dirty()) settings_save();   /* the helper's place, size, on / off, pin; the deck window's; the SMP_GAIN knob's level */
+    /* the helper's place, size, on / off, pin; the deck window's; the SMP_GAIN knob's level; Settings (or a page in it) still open */
+    if (helper_settings_changed() | g_win_changed | settings_take_dirty() | g_ui.settings) settings_save();
     nowplaying_close();
     editor_close();
     library_close();

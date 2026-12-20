@@ -45,6 +45,17 @@ sync, effects) are Kim's work. We bent it towards live streaming.
 |---|---|
 | ![Library window](docs/screenshots/library.png) | ![Skins](docs/screenshots/skins.png) |
 
+## New since 1.1.0 (in the code, not in a download yet)
+
+- **Rubber Band** key lock and key shift: key changes stay steady, deep bass included
+- **SYNC follows the playing deck**: loading or starting a song never changes the speed of the one on air
+- **Limiter** (-1 dBFS) on the master and the headphones, last in the chain
+- **TRIM** from -12 to +12 dB, with mute all the way left
+- **GRID SNAP** makes the beat you snap beat 1 of the bar
+- Cues stay at the very start of a song, and an early PLAY keeps the first kick
+- Loops can't run off the start or end of a song
+- On Windows: plays MP4, M4A, AAC, WMA, WebM, Opus and Ogg files
+
 ## What's new in 1.1.0
 
 - **Beat FX** for the DDJ-FLX4's BEAT FX section, and a Settings > Effects page

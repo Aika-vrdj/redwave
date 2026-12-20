@@ -9,8 +9,13 @@
 #include <stdio.h>
 
 int  plat_desktop(void);                          /* 1 = desktop app, 0 = PortMaster handheld */
+/* Redwave: one running copy per data folder (Windows; elsewhere always 1). 1 = start, 0 = the
+ * user chose not to. title: the app's name in the message. *note: what
+ * happened, for the log (NULL = nothing to say). Call it once, before any file in dir is opened. */
+int  plat_single_instance(const char *dir, const char *title, const char **note);
 int  plat_mkdir(const char *path);
 int  plat_replace_file(const char *tmp, const char *dst);   /* atomic save: tmp -> dst */
+int  plat_move_file(const char *from, const char *to);      /* rename, replacing to; from stays if it fails. 0 ok */
 int  plat_sync_file(FILE *f);                       /* flush f to the disk (before a replace); 0 ok */
 int  plat_is_link(const char *path);                /* a symlink, junction or other reparse point */
 /* Redwave: read a whole file another program replaces atomically (tmp + replace): on Windows

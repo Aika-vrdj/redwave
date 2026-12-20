@@ -160,10 +160,13 @@ static void lights_tick(void) {
  * one or two since the last frame while playing. Jumps, scratching back and
  * loops wrapping just resync. Only the deck on air sends. */
 static void beats_frame(void) {
+    static const Track *trk[2]; static double fbs[2];   /* the grid g_l_beat was counted on */
     for (int k = 0; k < 2; k++) {
         const Deck *d = &g_eng.deck[k];
         if (!d->playing || !deck_has_grid(d)) { g_l_beat_ok[k] = 0; continue; }
-        double b = floor(deck_beat_phase(d) + 1e-9);
+        double b = floor(deck_beat_phase(d) + 1e-9), fb = d->track->first_beat;
+        if (d->track == trk[k] && fb != fbs[k]) g_l_beat[k] += round((fbs[k] - fb) * d->track->bpm / 60.0);   /* GRID SNAP numbered the beats anew */
+        trk[k] = d->track; fbs[k] = fb;
         if (g_l_beat_ok[k] && b > g_l_beat[k] && b - g_l_beat[k] <= 2 && g_l_onair == k + 1) {
             out(P_LIGHTS, 0x90, 36, 0x7F); out(P_LIGHTS, 0x80, 36, 0x00);
         }

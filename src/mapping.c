@@ -65,7 +65,7 @@ static const struct { const char *key, *name; int deck, cont, hide; } ACT[NACT] 
     [ACT_A_HOTCUE_DEL_7] = { "A_HOTCUE_DEL_7", "Deck A  delete hot cue 7", 0, 0 },
     [ACT_A_HOTCUE_DEL_8] = { "A_HOTCUE_DEL_8", "Deck A  delete hot cue 8", 0, 0 },
     [ACT_A_JOG_TOUCH] = { "A_JOG_TOUCH", "Deck A  jog top touch (MIDI note)", 0, 0 },
-    [ACT_A_GRID_SNAP] = { "A_GRID_SNAP", "Deck A  beat grid: beat on the playhead", 0, 0 },
+    [ACT_A_GRID_SNAP] = { "A_GRID_SNAP", "Deck A  beat grid: beat 1 on the playhead", 0, 0 },
     [ACT_A_GRID_UNDO] = { "A_GRID_UNDO", "Deck A  beat grid: undo the last snap", 0, 0, 1 },
     [ACT_A_BRAKE]     = { "A_BRAKE", "Deck A  vinyl brake (stop slowly)", 0, 0, 1 },
     [ACT_A_KEY_UP]    = { "A_KEY_UP", "Deck A  key +1 semitone", 0, 0 },
@@ -110,7 +110,7 @@ static const struct { const char *key, *name; int deck, cont, hide; } ACT[NACT] 
     [ACT_B_HOTCUE_DEL_7] = { "B_HOTCUE_DEL_7", "Deck B  delete hot cue 7", 1, 0 },
     [ACT_B_HOTCUE_DEL_8] = { "B_HOTCUE_DEL_8", "Deck B  delete hot cue 8", 1, 0 },
     [ACT_B_JOG_TOUCH] = { "B_JOG_TOUCH", "Deck B  jog top touch (MIDI note)", 1, 0 },
-    [ACT_B_GRID_SNAP] = { "B_GRID_SNAP", "Deck B  beat grid: beat on the playhead", 1, 0 },
+    [ACT_B_GRID_SNAP] = { "B_GRID_SNAP", "Deck B  beat grid: beat 1 on the playhead", 1, 0 },
     [ACT_B_GRID_UNDO] = { "B_GRID_UNDO", "Deck B  beat grid: undo the last snap", 1, 0, 1 },
     [ACT_B_BRAKE]     = { "B_BRAKE", "Deck B  vinyl brake (stop slowly)", 1, 0, 1 },
     [ACT_B_KEY_UP]    = { "B_KEY_UP", "Deck B  key +1 semitone", 1, 0 },
@@ -442,25 +442,46 @@ static void action_rel(int a, int delta) {
  * messages. Then it takes over as before (on a synced deck that turns SYNC
  * off, as a fader move always did). At start the fader's position is
  * unknown: on a stopped or empty deck the first move simply takes over
- * (nothing audible jumps), on a playing deck pickup applies. Loading a track
- * does not touch the tempo, so it leaves the pickup state alone. Main thread
- * only; one toast per un-pick. */
-typedef struct { int known, picked, hinted, have_prev; double set, range, prev; } TempoPick;
+ * (nothing audible jumps), on a playing or synced deck it only tells where the
+ * fader is. A fader that repeats its position does nothing. On a stopped deck
+ * that follows the playing one (deck_sync_held) the fader does nothing either,
+ * and needs pickup afterwards; one toast per load says so. Loading a track does
+ * not touch the tempo, so it leaves the pickup state alone. Main thread only;
+ * one toast per un-pick. */
+typedef struct { int known, picked, hinted, have_prev, held; float f; double set, range; } TempoPick;   /* f: the fader's last position, -1..1 */
 static TempoPick g_tpick[2];
 
 static void tempo_fader(Deck *d, int k, int v) {
     float f = (v - 64) / 63.f; if (abs(v - 64) <= 1) f = 0; if (f < -1) f = -1;
     double want = f * d->range, cur = d->tempo, diff = want - cur, near = 0.02 * d->range;
     TempoPick *p = &g_tpick[k];
-    if (!p->known) { p->known = 1; p->picked = !(d->playing && d->track) || fabs(diff) <= near; p->have_prev = 0; p->hinted = 0; }
+    float pf = p->f;
+    if (p->known && f == pf) return;                  /* a resting fader repeating itself */
+    p->f = f;
+    engine_lock();
+    int held = deck_sync_held(d);
+    engine_unlock();
+    if (held) {
+        p->known = p->have_prev = 1; p->picked = p->hinted = 0;
+        int seq = g_eng.deck[0].load_seq + g_eng.deck[1].load_seq + 1;
+        if (p->held != seq) { p->held = seq; ui_toast("DECK %c follows deck %c", 'A' + k, 'A' + !k); od2_log("mapping: tempo fader %c ignored, the deck follows deck %c", 'A' + k, 'A' + !k); }
+        return;
+    }
+    p->held = 0;
+    if (!p->known) {
+        p->known = 1; p->have_prev = 0; p->hinted = 0;
+        int live = (d->playing && d->track) || d->sync;
+        p->picked = !live || fabs(diff) <= near;
+        if (live && p->picked) { p->set = cur; p->range = d->range; return; }
+    }
     else if (p->picked && (fabs(cur - p->set) > 1e-9 || p->range != d->range)) {   /* moved by something else */
         p->picked = 0; p->have_prev = 0; p->hinted = 0;
         od2_log("mapping: tempo fader %c not picked up (tempo %+.3f%%)", 'A' + k, cur * 100);
     }
     if (!p->picked) {
-        int crossed = p->have_prev && ((p->prev < 0) != (diff < 0));
+        int crossed = p->have_prev && ((pf * d->range < cur) != (want < cur));
         if (!crossed && fabs(diff) > near) {
-            p->prev = diff; p->have_prev = 1;
+            p->have_prev = 1;
             if (!p->hinted) {
                 p->hinted = 1;
                 ui_toast("DECK %c: move the tempo fader to %+.2f%% to take over", 'A' + k, cur * 100);
@@ -632,6 +653,7 @@ static double g_mscan;
 static int    g_learn = -1;
 static uint8_t g_st, g_d[2]; static int g_need, g_have, g_sysex;
 static uint8_t g_ccbtn[16][128];                      /* last CC value, for CC used as a button */
+static uint8_t g_note_on[16][128];                    /* notes pressed and not yet let go */
 
 static int    g_learn_row;                         /* learning a numbered row: carry on with the next one */
 static struct { int type, ch, num; double until; } g_learned;   /* ignore the message just learned for a moment */
@@ -654,10 +676,48 @@ void mapping_midi_learn(int act) {
 }
 int  mapping_midi_learning(void) { return g_learn; }
 
+/* the controller came or went: a touch or a CUE it was holding will never be let go */
+static void midi_touch_clear(void) {
+    for (int k = 0; k < 2; k++) {                     /* CUE only when this controller holds it (not the keyboard or a pad) */
+        int a = k ? ACT_B_CUE : ACT_A_CUE; const MidiBind *m = &g_midi_map[a];
+        if (m->type == 1 && g_note_on[m->ch][m->num]) action_up(a);
+    }
+    memset(g_note_on, 0, sizeof g_note_on);
+    action_up(ACT_A_JOG_TOUCH); action_up(ACT_B_JOG_TOUCH);
+}
+
+/* The FLX4 sends another note for the platter's touch and for CUE while SHIFT is held, so
+ * with SHIFT pressed (or let go) mid-hold the release comes as the other note of the pair,
+ * mapped or not. Without this the touch would stay on and hold the deck still for good.
+ * orphan: that note was never pressed itself, so it can only be the held one's release. A
+ * button of its own (pressed first) counts for the touch only when nothing is mapped to it. */
+static void midi_shift_release(int ch, int num, int orphan) {
+    static const struct { int act, note, shift; } P[] = {
+        { ACT_A_JOG_TOUCH, 0x36, 0x67 }, { ACT_B_JOG_TOUCH, 0x36, 0x67 }, { ACT_A_CUE, 0x0C, 0x48 }, { ACT_B_CUE, 0x0C, 0x48 },
+    };
+    for (size_t i = 0; i < sizeof P / sizeof P[0]; i++) {
+        const MidiBind *m = &g_midi_map[P[i].act];
+        int other = num == P[i].note ? P[i].shift : num == P[i].shift ? P[i].note : -1;
+        if (other < 0 || !g_note_on[ch][other]) continue;
+        if (m->type != 1 || m->ch != ch || m->num != other) continue;
+        int touch = i < 2, mapped = 0;
+        for (int a = 1; a < NACT; a++) if (g_midi_map[a].type == 1 && g_midi_map[a].ch == ch && g_midi_map[a].num == num) mapped = 1;
+        if (!orphan && (mapped || !touch)) continue;
+        g_note_on[ch][other] = 0;
+        static int lines;
+        if (lines < 50) { lines++; od2_log("mapping: %s let go by its SHIFT note (%d instead of %d)", ACT[P[i].act].key, num, other); }
+        action_up(P[i].act);
+    }
+    if (orphan)                                       /* pressed as the one note, let go as the other: neither is down now */
+        for (size_t i = 0; i < sizeof P / sizeof P[0]; i++)
+            if (num == P[i].note || num == P[i].shift) g_note_on[ch][num == P[i].note ? P[i].shift : P[i].note] = 0;
+}
+
 static void midi_open(void) {
     if (plat_midi_open(g_mname, sizeof g_mname)) {
         g_mfd = 1;
         g_st = 0; g_have = 0; g_sysex = 0;
+        midi_touch_clear();
         od2_log("midi: opened %s", g_mname);
         ui_toast("MIDI: %s connected", g_mname);
         midiout_connect(g_mname, 1);                  /* its lights, when it has an output port (retried in midiout_frame) */
@@ -666,6 +726,8 @@ static void midi_open(void) {
 
 static void midi_message(int type, int ch, int num, int val) {
     /* type 1 note on, 0 note off, 2 CC */
+    int was_on = type != 2 && g_note_on[ch][num];
+    if (type != 2) g_note_on[ch][num] = type == 1;
     int t0 = type == 2 ? 2 : 1;
     if (now_seconds() < g_learned.until && g_learned.type == t0 && g_learned.ch == ch && g_learned.num == num) {
         if (type == 2 || type == 1) g_learned.until = now_seconds() + 0.4;   /* a wheel still turning, a pad bouncing */
@@ -702,6 +764,7 @@ static void midi_message(int type, int ch, int num, int val) {
         }
     }
     if (type == 2) g_ccbtn[ch][num] = (uint8_t)val;
+    if (type == 0) midi_shift_release(ch, num, !was_on);
 }
 
 static void midi_bytes(const uint8_t *buf, int r) {
@@ -757,6 +820,7 @@ int mapping_midi_poll(void) {
             ui_toast("MIDI: %s disconnected", g_mname);
             midiout_disconnect(0);
             plat_midi_close(); g_mfd = -1; g_mscan = now;
+            midi_touch_clear();
             return total;
         }
         midi_bytes(buf, r); total += r;

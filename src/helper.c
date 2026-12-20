@@ -80,6 +80,9 @@ static int g_mark_cap, g_nmark, g_mark_gen = -1, g_mark_sel = -1, g_anchor = -1;
 
 /* crate sidebar / dropdown, inline name editing, menus, the delete question, drag, toast, undo */
 static int g_side_scroll, g_dd_open, g_dd_scroll;
+/* the source (FOLDERS or a crate) a source list had highlighted when last drawn, to scroll only when it moves */
+typedef struct { int set, active, rows, in_view; char name[CRATE_NAME_MAX + 8]; } SrcSeen;
+static SrcSeen g_side_seen, g_dd_seen;
 static struct { int mode, crate, all; char buf[CRATE_NAME_MAX + 8]; } g_edit;   /* mode 1 new, 2 rename; all: the old name is selected */
 enum { MENU_TRACK = 1, MENU_CRATE };
 static struct { int open, kind, crate, x, y, w, n, hover, sub, sx, sy, sw, srows, sscroll, shover; } g_menu;
@@ -980,6 +983,38 @@ static int dd_at(int x, int y) {
     return s >= 0 && s < nsources() ? s : -1;
 }
 
+/* the source row to highlight: the one open, or where the crate knob is while it turns */
+static int source_active(void) { int p = source_pending(); return p >= 0 ? p : source_index(); }
+
+/* clamp a source list's scroll, and bring the highlighted row into view when the
+ * highlight moved to another source (the first draw counts). A row that was in view
+ * stays in view when the list changes around it (resized, crates added, deleted or
+ * renamed). Else the scroll is the mouse wheel's. */
+static void source_follow(int *scroll, SrcSeen *s, int rows) {
+    int n = nsources(), a = source_active();
+    const char *name = a > 0 ? crate_name(a - 1) : "";
+    if (!g_drag.dragging || !s->set) {                /* not under a song being dragged onto a crate: after the drop */
+        int moved = !s->set || strcmp(name, s->name) != 0;
+        if (moved || (s->in_view && (a != s->active || rows != s->rows))) {
+            if (a < *scroll) *scroll = a;
+            if (a >= *scroll + rows) *scroll = a - rows + 1;
+        }
+        s->set = 1; s->active = a; s->rows = rows;
+        str_copy(s->name, sizeof s->name, name);
+    }
+    if (*scroll > n - rows) *scroll = n - rows;
+    if (*scroll < 0) *scroll = 0;
+    s->in_view = a >= *scroll && a < *scroll + rows;
+}
+
+/* open the narrow layout's dropdown, on the current source (scrolled now, not at the
+ * next draw: a drag hit-tests the rows before that) */
+static void dd_open(void) {
+    g_dd_open = 1; g_dd_scroll = 0;
+    memset(&g_dd_seen, 0, sizeof g_dd_seen);
+    source_follow(&g_dd_scroll, &g_dd_seen, L.dd_rows);
+}
+
 /* ---- drawing ------------------------------------------------------------------------ */
 static UiCol C_(int w) { return ui_color(w); }
 static void rtext(int bold, int px, int xr, int y, UiCol c, const char *s) { ui_text(bold, px, xr - ui_text_w(bold, px, s), y, c, s); }
@@ -1088,9 +1123,8 @@ static void draw_sidebar(void) {
         int bx = c->x + 5 + k * 6, cy = c->y + c->h / 2;
         for (int j = 0; j < 4; j++) { ui_fill(bx + j, cy - j, 1, 1, dim); ui_fill(bx + j, cy + j, 1, 1, dim); }
     }
-    int n = nsources(), active = source_pending() >= 0 ? source_pending() : source_index();   /* the crate knob turning: where it is */
-    if (g_side_scroll > n - L.side_rows) g_side_scroll = n - L.side_rows;
-    if (g_side_scroll < 0) g_side_scroll = 0;
+    int n = nsources(), active = source_active();
+    source_follow(&g_side_scroll, &g_side_seen, L.side_rows);
     for (int r = 0; r < L.side_rows && g_side_scroll + r < n; r++) {
         int s = g_side_scroll + r;
         draw_source_row(s, 0, L.side_y + r * SRC_H, L.side_w - 1, s == active,
@@ -1260,9 +1294,8 @@ static void draw_songs(void) {
 static void draw_dropdown(void) {
     if (!g_dd_open || !L.narrow || g_view != 0) return;
     Box *d = &L.dd;
-    int n = nsources(), active = source_pending() >= 0 ? source_pending() : source_index();   /* the crate knob turning: where it is */
-    if (g_dd_scroll > n - L.dd_rows) g_dd_scroll = n - L.dd_rows;
-    if (g_dd_scroll < 0) g_dd_scroll = 0;
+    int n = nsources(), active = source_active();
+    source_follow(&g_dd_scroll, &g_dd_seen, L.dd_rows);
     ui_fill(d->x + 3, d->y + 3, d->w, d->h, C_(UC_BG));   /* shadow-ish offset */
     ui_fill(d->x, d->y, d->w, d->h, C_(UC_PANEL));
     ui_frame(d->x, d->y, d->w, d->h, C_(UC_DIM));
@@ -1695,7 +1728,7 @@ static void click(int x, int y, int clicks) {
     if (in_box(&L.collapse, x, y)) {                  /* « / » */
         g_set.helper_sidebar = !g_set.helper_sidebar; g_changed = 1; touch(); return;
     }
-    if (L.narrow && in_box(&L.srcline, x, y)) { g_dd_open = !g_dd_open; g_dd_scroll = 0; touch(); return; }
+    if (L.narrow && in_box(&L.srcline, x, y)) { if (g_dd_open) g_dd_open = 0; else dd_open(); touch(); return; }
     if (L.side_w && in_box(&L.grip, x, y)) { g_drag.resizing = 1; g_drag.x0 = x; g_drag.w0 = L.side_w; return; }
     if (L.side_w && x < L.side_w) { int s = src_at(x, y); if (s >= 0) source_click(s, clicks); return; }
     for (int c = 1; c < NSORT; c++) if (in_box(&L.hdr[c], x, y)) { sort_click(c); return; }
@@ -1733,7 +1766,7 @@ static void motion(int x, int y) {
     }
     if (g_drag.dragging) {
         g_drag.x = x; g_drag.y = y;
-        if (L.narrow && !g_dd_open && in_box(&L.srcline, x, y)) { g_dd_open = 1; g_dd_scroll = 0; }   /* the dropdown opens under a drag */
+        if (L.narrow && !g_dd_open && in_box(&L.srcline, x, y)) dd_open();   /* the dropdown opens under a drag */
         int s = L.narrow ? dd_at(x, y) : src_at(x, y);
         g_drag.hover = s;
         touch();
@@ -1829,7 +1862,8 @@ int helper_event(const SDL_Event *e) {
         if (e->wheel.windowID != id) return 0;
         if (g_view != 0) return 1;
         int mx = 0, my = 0;
-        SDL_GetMouseState(&mx, &my); to_pixels(&mx, &my);
+        if (g_test_mx >= 0) { mx = g_test_mx; my = g_test_my; }
+        else { SDL_GetMouseState(&mx, &my); to_pixels(&mx, &my); }
         if (g_menu.open && g_menu.sub && sub_at(mx, my) != -2) {
             g_menu.sscroll -= e->wheel.y; int mxs = crates_count() - g_menu.srows;
             if (g_menu.sscroll > mxs) g_menu.sscroll = mxs;
@@ -1853,6 +1887,9 @@ int helper_event(const SDL_Event *e) {
 }
 
 /* ---- tests ------------------------------------------------------------------------------ */
+/* the wheel events that follow act as if the mouse were at x, y (-1: where it is) */
+void helper_test_mouse(int x, int y) { g_test_mx = x; g_test_my = y; }
+
 int helper_shot(const char *path) {
     if (!g_hr) { od2_log("helper: no helper for hshot"); return -1; }
     draw();
@@ -1883,6 +1920,10 @@ void helper_log(void) {
             L.narrow ? "dropdown" : L.side_w ? "shown" : "collapsed", L.side_w,
             g_menu.open ? (g_menu.kind == MENU_TRACK ? "track" : "crate") : "closed", g_menu.open && g_menu.sub ? " +crates" : "",
             g_dd_open ? "open" : "closed", g_edit.mode, g_edit.buf, g_ask.open);
+    {
+        int sc = L.narrow ? g_dd_scroll : g_side_scroll, rows = L.narrow ? L.dd_rows : L.side_w ? L.side_rows : 0, a = source_active();
+        od2_log("hlog: sources %d, highlighted %d, scroll %d, rows %d: %s", nsources(), a, sc, rows, a >= sc && a < sc + rows ? "in view" : "not in view");
+    }
     for (int k = 0; k < 2; k++) od2_log("hlog: deck %c: %s", 'A' + k, g_eng.deck[k].track ? g_eng.deck[k].track->path : "(empty)");
     if (g_view == 0) {
         if (g_lib.mu) SDL_LockMutex(g_lib.mu);

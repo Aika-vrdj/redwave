@@ -844,7 +844,7 @@ static void draw_mixer(int y0) {
         snprintf(b, sizeof b, "CH %c  %d%%", 'A' + k, (int)lroundf(d->volume * 100));
         if (fabsf(d->trim - 0.5f) > 0.004f) {             /* TRIM, only when moved off 0 dB */
             float tg = trim_gain(d->trim);
-            if (tg <= 0) snprintf(b + strlen(b), sizeof b - strlen(b), "  TRIM OFF");
+            if (tg <= 0) snprintf(b + strlen(b), sizeof b - strlen(b), "  TRIM MUTE");
             else snprintf(b + strlen(b), sizeof b - strlen(b), "  TRIM %+.1f", 20 * log10f(tg));
         }
         if (left) text(F_SEMI, 15, lx, ty, dc, b); else text_r(F_SEMI, 15, lx, ty, dc, b);
@@ -903,9 +903,25 @@ static void draw_mixer(int y0) {
         if (rt & 2) text(F_BOLD, px, x, by, cb, "B");
     }
     /* load / diagnostics */
+    float sw = 0;
     if (g_set.show_stats) {
         snprintf(b, sizeof b, "DSP %d%%  %d Hz  %.0f fps", (int)(g_eng.cb_load * 100), g_eng.rate, g_ui.fps);
         text_c(F_SEMI, 13, SCREEN_W / 2, y0 + h - 18, FAINT, b);
+        sw = text_w(F_SEMI, 13, b);
+    }
+    /* master limiter, the line under BEAT FX (left of the diagnostics when they show): dim while
+     * it has nothing to do, lit with the reduction in dB while it turns the master down */
+    {
+        const int px = 13, ly = y0 + h - 18, vw = 46;     /* vw: room for "-12.3 dB", so nothing moves */
+        float db = g_set.limiter ? g_ui.lim_db : 0;
+        int lit = db >= 0.1f;
+        const char *lab = g_set.limiter ? "LIMIT" : "LIMIT OFF";
+        float wl = text_w(F_SEMI, px, lab), tw = 18 + wl + 8 + vw;
+        float x = (float)(int)(sw > 0 ? SCREEN_W / 2.f - sw / 2 - 12 - tw : SCREEN_W / 2.f - (18 + wl) / 2);
+        Col lc = db >= 6 ? BARC : LOOPC;                  /* 6 dB and more: time to turn the trims down */
+        if (lit) { col(lc); fill((int)x, ly + 3, 10, 10); } else { col(g_set.limiter ? DIM : FAINT); frame((int)x, ly + 3, 10, 10); }
+        text(F_SEMI, px, x + 18, ly, lit ? lc : FAINT, lab);
+        if (lit) { snprintf(b, sizeof b, "-%.1f dB", db); text(F_BOLD, px, x + 26 + wl, ly, TEXT, b); }
     }
 }
 
@@ -1549,6 +1565,9 @@ static const char *const CREDITS[] = {
     "Ldr_mp3, dr_flac, dr_wav  (dr_libs)",
     "DDavid Reid  \xC2\xB7  public domain (Unlicense) or MIT-0",
     "DMP3, FLAC, WAV and AIFF decoding",
+    "LRubber Band Library 4.0.0",
+    "DChris Cannam, Particular Programs Ltd  \xC2\xB7  GPL-2.0-or-later",
+    "DKey lock and key shift",
     "Lstb_truetype",
     "DSean Barrett  \xC2\xB7  public domain or MIT",
     "DFont rendering",

@@ -30,15 +30,24 @@ RW_NAME    = redwave-$(RW_VERSION)
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c \
       src/sampler.c src/nowplaying.c src/helper.c src/midiout.c src/crates.c src/keys.c src/feeds.c \
-      src/songs.c src/ratings.c src/mfdec.c
-HDR = src/od2.h src/plat.h
+      src/songs.c src/ratings.c src/mfdec.c src/limiter.c src/keyrb.c
+HDR = src/od2.h src/plat.h src/keyrb.h src/rbshift.h
+# the one C++ file: the Rubber Band Library (third_party/rubberband) behind a C interface.
+# Compiled on its own, then linked by the C compiler with the C++ runtime (static on Windows).
+RB_SRC  = src/rbshift.cpp
+RB_DEP  = $(RB_SRC) src/rbshift.h $(wildcard third_party/rubberband/*/*.h third_party/rubberband/*/*.cpp third_party/rubberband/*/*/*.h third_party/rubberband/*/*/*.cpp)
+CXXFLAGS ?= -O3
+CXXFLAGS += -std=gnu++11 -Wall
 
 CFLAGS  ?= -O2
 CFLAGS  += -fno-math-errno -std=gnu11 -Wall -Wno-misleading-indentation -Wno-unused-function
 CC      ?= gcc
 CC_ARM  ?= aarch64-linux-gnu-gcc
 STRIP_ARM ?= aarch64-linux-gnu-strip
+CXX_ARM ?= aarch64-linux-gnu-g++
+CXX_HOST ?= g++
 CC_WIN  ?= x86_64-w64-mingw32-gcc
+CXX_WIN ?= $(CC_WIN:gcc=g++)
 WINDRES ?= x86_64-w64-mingw32-windres
 STRIP_WIN ?= x86_64-w64-mingw32-strip
 ARM_INC ?= cross/include
@@ -49,16 +58,19 @@ ZIG     ?= $(shell command -v zig 2>/dev/null || (python3 -c "import ziglang" 2>
 MUSIC   ?= $(HOME)/Music
 NAME    = decks4all-$(VERSION)
 
-.PHONY: host aarch64 port linux windows macos source dist test clean fetch-sdl-windows print-src
+.PHONY: host aarch64 port linux windows macos source dist test clean fetch-sdl-windows print-src print-rb
 
 print-src:                     # used by platform/macos/build_macos.sh
 	@echo $(SRC)
+print-rb:
+	@echo $(RB_SRC)
 
 # ---- this machine ------------------------------------------------------------------
 host: build/decks4all.host
-build/decks4all.host: $(SRC) $(HDR)
+build/decks4all.host: $(SRC) $(HDR) $(RB_DEP)
 	mkdir -p build
-	$(CC) $(CFLAGS) -o $@ $(SRC) $$(sdl2-config --cflags --libs) -lm -lpthread
+	$(CXX_HOST) $(CXXFLAGS) -c $(RB_SRC) -o build/rbshift.host.o
+	$(CC) $(CFLAGS) -o $@ $(SRC) build/rbshift.host.o $$(sdl2-config --cflags --libs) -lstdc++ -lm -lpthread
 
 test: build/decks4all.host
 	OD2_TEST=1 OD2_MUSIC="$(MUSIC)" OD2_DATA=build/testdata OD2_WAIT_LIBRARY=1 OD2_SECONDS=8 \
@@ -66,11 +78,12 @@ test: build/decks4all.host
 
 # ---- handheld (PortMaster) ---------------------------------------------------------
 aarch64: build/decks4all.aarch64
-build/decks4all.aarch64: $(SRC) $(HDR)
+build/decks4all.aarch64: $(SRC) $(HDR) $(RB_DEP)
 	mkdir -p build
+	$(CXX_ARM) $(CXXFLAGS) -mcpu=cortex-a35 -c $(RB_SRC) -o build/rbshift.aarch64.o
 	ln -sf libSDL2-2.0.so.0 $(ARM_LIB)/libSDL2.so
 	$(CC_ARM) $(CFLAGS) -mcpu=cortex-a35 -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT \
-	  -o $@ $(SRC) -L$(ARM_LIB) -lSDL2 -lm -lpthread -Wl,--as-needed
+	  -o $@ $(SRC) build/rbshift.aarch64.o -L$(ARM_LIB) -lSDL2 -static-libgcc -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lm -lpthread -Wl,--as-needed
 	$(STRIP_ARM) $@
 
 port: build/decks4all.aarch64
@@ -85,17 +98,19 @@ port: build/decks4all.aarch64
 # zig cc targets an old glibc (2.27) so the binary runs on most distributions.
 # It links against the system's libSDL2-2.0.so.0 (only to resolve names; the
 # user's own SDL2 is loaded at run time).
-build/linux/decks4all.x86_64: $(SRC) $(HDR)
+build/linux/decks4all.x86_64: $(SRC) $(HDR) $(RB_DEP)
 	mkdir -p build/linux/sdl
 	@if [ -n "$(ZIG)" ]; then \
 	  cp -L $$(ls /usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0 /usr/lib64/libSDL2-2.0.so.0 /usr/lib/libSDL2-2.0.so.0 2>/dev/null | head -1) build/linux/sdl/libSDL2-2.0.so.0 && \
 	  ln -sf libSDL2-2.0.so.0 build/linux/sdl/libSDL2.so && \
 	  echo "zig cc (glibc 2.27)" && \
+	  $(ZIG) c++ -target x86_64-linux-gnu.2.27 $(CXXFLAGS) -c $(RB_SRC) -o build/linux/rbshift.o && \
 	  $(ZIG) cc -target x86_64-linux-gnu.2.27 $(CFLAGS) -I$(ARM_INC) -I$(ARM_INC)/SDL2 -D_REENTRANT \
-	    -o $@ $(SRC) -Lbuild/linux/sdl -lSDL2 -lm -lpthread; \
+	    -o $@ $(SRC) build/linux/rbshift.o -Lbuild/linux/sdl -lSDL2 -lc++ -lm -lpthread; \
 	else \
 	  echo "zig not found: gcc build, needs this machine's glibc or newer"; \
-	  $(CC) $(CFLAGS) -o $@ $(SRC) $$(sdl2-config --cflags --libs) -lm -lpthread; \
+	  $(CXX_HOST) $(CXXFLAGS) -c $(RB_SRC) -o build/linux/rbshift.o && \
+	  $(CC) $(CFLAGS) -o $@ $(SRC) build/linux/rbshift.o $$(sdl2-config --cflags --libs) -lstdc++ -lm -lpthread; \
 	fi
 	strip $@
 
@@ -114,14 +129,16 @@ linux: build/linux/decks4all.x86_64
 fetch-sdl-windows:
 	mkdir -p cross/windows && cd cross/windows && curl -fsSLo sdl2-mingw.tar.gz $(WIN_SDL_URL) && tar xzf sdl2-mingw.tar.gz && rm sdl2-mingw.tar.gz
 
-build/win/redwave.exe: $(SRC) $(HDR) platform/windows/decks4all.rc platform/windows/decks4all.manifest
+build/win/redwave.exe: $(SRC) $(HDR) $(RB_DEP) platform/windows/decks4all.rc platform/windows/decks4all.manifest
 	@[ -d "$(WIN_SDL)" ] || { echo "SDL2 for Windows missing: run 'make fetch-sdl-windows'"; exit 1; }
 	mkdir -p build/win
 	$(WINDRES) platform/windows/decks4all.rc -O coff -o build/win/decks4all-res.o
-	$(CC_WIN) $(CFLAGS) -I$(WIN_SDL)/include -I$(WIN_SDL)/include/SDL2 -o $@ $(SRC) build/win/decks4all-res.o \
+	$(CXX_WIN) $(CXXFLAGS) -c $(RB_SRC) -o build/win/rbshift.o
+	$(CC_WIN) $(CFLAGS) -I$(WIN_SDL)/include -I$(WIN_SDL)/include/SDL2 -o $@ $(SRC) build/win/rbshift.o build/win/decks4all-res.o \
 	  -L$(WIN_SDL)/lib -lmingw32 -lSDL2main -Wl,-Bstatic -lSDL2 -Wl,-Bdynamic -mwindows -lm \
 	  -ldinput8 -ldxguid -ldxerr8 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lshell32 \
-	  -lsetupapi -lversion -luuid -lmfplat -lmfreadwrite -lmfuuid -static-libgcc
+	  -lsetupapi -lversion -luuid -lmfplat -lmfreadwrite -lmfuuid \
+	  -static-libgcc -Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic
 	$(STRIP_WIN) $@
 
 windows: build/win/redwave.exe

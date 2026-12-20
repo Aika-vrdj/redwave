@@ -47,6 +47,10 @@ static void grid_set(Track *t, double bpm, double fb, int user) {
         Track *dt = other[k];
         if (dt && dt != t && !strcmp(dt->path, t->path)) { dt->bpm = bpm; dt->first_beat = fb; atomic_store(&dt->analysed, 1); }
     }
+    for (int k = 0; k < 2; k++) {                    /* a roll waiting for its grid line: the beats are numbered anew, that is no line */
+        Deck *d = &g_eng.deck[k];
+        if (d->track && !strcmp(d->track->path, t->path)) d->fx[0].r_slot = d->fx[1].r_slot = d->bfx.r_slot = -1e18;
+    }
     engine_unlock();
     library_set_grid(t->path, bpm, user);
 }
@@ -283,8 +287,9 @@ void editor_snap_to_hit(void) {
 }
 
 /* ---- live decks: GRID SNAP (Mixxx "beats_translate_curpos") ---------------
- * The beat nearest the playhead moves onto it (BPM and bars stay), exactly
- * like Y in the editor, and is saved at once as the track's .grid file.
+ * The beat nearest the playhead moves onto it and becomes beat 1, the red
+ * bar line (a DJ snaps on the "one"); the BPM stays. Saved at once as the
+ * track's .grid file.
  * Playing: what is heard trails the rendered position by the device's
  * buffering, about GRID_SNAP_LATENCY_BLOCKS output blocks, so the snap lands
  * where the ear put the press, not where the engine has already got to. */
@@ -298,14 +303,15 @@ void deck_grid_snap(int k) {
     if (!t || !deck_has_grid(d)) { ui_toast("DECK %c: NO BEAT GRID YET", 'A' + k); return; }
     double p = deck_display_pos(k, now_seconds()) / t->rate;
     if (g_eng.dev && !g_eng.offline) p -= d->ui_speed * GRID_SNAP_LATENCY_BLOCKS * g_eng.block / g_eng.rate;
-    double per = 60.0 / t->bpm, n = round((p - t->first_beat) / per), b, o;
+    double n = round((p - t->first_beat) * t->bpm / 60.0), b, o;
+    int was = (int)(n - 4 * floor(n / 4)) + 1;       /* which beat of the old bars it was */
     g_undo[k].have = 1; snprintf(g_undo[k].path, sizeof g_undo[k].path, "%s", t->path);
     g_undo[k].bpm = t->bpm; g_undo[k].fb = t->first_beat;
     g_undo[k].user = grid_override_load(dir, t->path, &b, &o);
-    grid_set(t, t->bpm, p - n * per, 1);
+    grid_set(t, t->bpm, p, 1);                       /* (kept inside the first bar: whole bars back) */
     grid_override_save(dir, t->path, t->bpm, t->first_beat);
-    od2_log("grid: deck %c snapped %s  %.3f BPM  first beat %.4f s (playhead %.4f s)", 'A' + k, t->title, t->bpm, t->first_beat, p);
-    ui_toast("DECK %c GRID SNAPPED", 'A' + k);
+    od2_log("grid: deck %c snapped %s  %.3f BPM  first beat %.4f s (playhead %.4f s, old beat %d is now beat 1)", 'A' + k, t->title, t->bpm, t->first_beat, p, was);
+    ui_toast("DECK %c: BEAT 1 HERE", 'A' + k);
 }
 
 void deck_grid_undo(int k) {

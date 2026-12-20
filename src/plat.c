@@ -62,6 +62,61 @@ int plat_desktop(void) {
     return getenv("OD2_DATA") == NULL;
 }
 
+/* ---- one running copy per data folder --------------------------------------------- */
+#if defined(_WIN32)
+WINBASEAPI DWORD WINAPI GetFinalPathNameByHandleA(HANDLE, LPSTR, DWORD, DWORD);   /* (the headers hide it at the Windows version set here) */
+#define INST_WAIT_MS 5000                              /* an older copy that is closing gets this long */
+/* The lock is a named mutex, owned until the process ends: Windows lets go of it however that
+ * happens, so a crash leaves nothing behind. Anything that fails here means: start. */
+int plat_single_instance(const char *dir, const char *title, const char **note) {
+    char path[1200], name[64]; *note = NULL;
+    /* the folder's real path, so every way of writing it gives the same name */
+    HANDLE d = CreateFileA(dir, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD l = d == INVALID_HANDLE_VALUE ? 0 : GetFinalPathNameByHandleA(d, path, sizeof path, 0);
+    if (d != INVALID_HANDLE_VALUE) CloseHandle(d);
+    if (!l || l >= sizeof path) l = GetFullPathNameA(dir, sizeof path, path, NULL);
+    if (!l || l >= sizeof path) { *note = "guard: no path for the data folder, not guarded"; return 1; }
+    CharLowerA(path);
+    unsigned long long h = 1469598103934665603ull;
+    for (const char *p = path; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
+    snprintf(name, sizeof name, "Local\\Redwave-%016llx", h);
+    HANDLE m = CreateMutexA(NULL, FALSE, name);
+    if (!m) { *note = "guard: no mutex, not guarded"; return 1; }
+    /* the owner's process id, to see it end */
+    strcat(name, "-pid");
+    HANDLE sh = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(DWORD), name);
+    volatile DWORD *pid = sh ? (volatile DWORD *)MapViewOfFile(sh, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(DWORD)) : NULL;
+    HANDLE old = pid && *pid ? OpenProcess(SYNCHRONIZE, FALSE, *pid) : NULL;
+    DWORD r = WaitForSingleObject(m, 0);
+    if (r == WAIT_TIMEOUT) {
+        r = WaitForSingleObject(m, INST_WAIT_MS);
+        *note = r == WAIT_TIMEOUT ? NULL : "guard: waited for an older copy to close";
+    }
+    while (r == WAIT_TIMEOUT) {
+        /* the other window is left where it is: raising it here could put it over the message.
+         * A hidden topmost owner keeps the message on top of every app, also when Windows
+         * does not let it take the focus (MB_TOPMOST alone does nothing then) */
+        HWND own = CreateWindowExA(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, "STATIC", title, WS_POPUP, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+        char t[640];
+        snprintf(t, sizeof t, "%s is already open.\n\n"
+                 "Close it first, then press Try Again. If it is frozen, end it in Task Manager (Ctrl+Shift+Esc).\n\n"
+                 "Continue starts a second copy anyway. Both will then react to the controller.", title);
+        int b = MessageBoxA(own, t, title, MB_CANCELTRYCONTINUE | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+        if (own) DestroyWindow(own);
+        r = WaitForSingleObject(m, b == IDCANCEL ? 0 : b == IDTRYAGAIN ? 1000 : 0);
+        if (b == IDCANCEL) { if (r != WAIT_TIMEOUT) ReleaseMutex(m); return 0; }
+        if (r != WAIT_TIMEOUT) *note = "guard: the older copy has closed";
+        else if (b != IDTRYAGAIN) { *note = "guard: another copy is running, started anyway"; return 1; }   /* (also when the box could not be shown) */
+    }
+    if (old) WaitForSingleObject(old, 2000);           /* the lock goes first: its files and ports are free once the process is gone */
+    if (r != WAIT_OBJECT_0 && r != WAIT_ABANDONED) *note = "guard: the wait failed, not guarded";
+    else if (pid) *pid = GetCurrentProcessId();
+    return 1;                                          /* the handles stay open until the process ends */
+}
+#else
+int plat_single_instance(const char *dir, const char *title, const char **note) { (void)dir; (void)title; *note = NULL; return 1; }
+#endif
+
 /* ---- folders -------------------------------------------------------------------- */
 int plat_mkdir(const char *path) {
 #if defined(_WIN32)
@@ -79,6 +134,14 @@ int plat_replace_file(const char *tmp, const char *dst) {
 #else
     if (rename(tmp, dst) == 0) return 0;
     unlink(tmp); return -1;
+#endif
+}
+
+int plat_move_file(const char *from, const char *to) {
+#if defined(_WIN32)
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+#else
+    return rename(from, to);
 #endif
 }
 

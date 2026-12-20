@@ -20,6 +20,7 @@
 #define OD2_H
 
 #include <SDL2/SDL.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -142,6 +143,8 @@ Track   *track_load_named(const char *path, int rate, const char *cache_dir, con
 void     track_retain(Track *t);
 void     track_release(Track *t);
 
+/* a run of frames as floats, silence where there is no track (yet); engine.c */
+void track_read_stereo(const Track *t, int64_t start, int n, float *out);
 static inline float track_sample(const Track *t, int64_t frame, int ch) {
     if (frame < 0) return 0.f;
     int64_t ready = atomic_load_explicit(&((Track *)t)->frames_ready, memory_order_acquire);
@@ -275,7 +278,7 @@ typedef struct Deck {
     float   fx_amt[2];            /* stick FX amounts 0..1: [0] the UP effect, [1] the DOWN effect
                                      (independent, so one can be locked while the other is played) */
     float   volume;               /* channel fader 0..1 */
-    float   trim;                 /* TRIM knob 0..1: 0 silent, 0.5 = 0 dB, 1 = +12 dB (UI writes) */
+    float   trim;                 /* TRIM knob 0..1: 0 silent, 0.06 = -10.6 dB, 0.5 = 0 dB, 1 = +12 dB (UI writes) */
     float   trim_g;               /* smoothed trim gain (audio thread) */
 
     /* MIDI jog wheel: the UI adds wheel ticks, the audio thread takes them */
@@ -314,7 +317,10 @@ typedef struct Deck {
                                    * playing deck once, at the sub-block where it starts (Settings > Play button quantization) */
     _Atomic int pq_seq;           /* bumped by each such alignment (test builds log it): */
     float   pq_ms, pq_pl, pq_pd;  /*   shift in ms, the lead's and this deck's beat phase (0..1) before it */
+    float   pq_wait;              /*   ms of silence before the track starts (pre), 0 = none */
     int     pq_sync;
+    double  pre;                  /* PLAY lined up to before the start of the file: frames still to go until 0:00, in
+                                   * silence. The deck is playing, pos stays 0 (its beat phase counts pre). 0 = none */
     double  pll;                  /* phase-lock rate correction */
     float   phase_err;            /* beats, for the meter */
 
@@ -322,6 +328,7 @@ typedef struct Deck {
     Svf     svf;
     Wsola   ws;
     int     ws_active;
+    struct KeyRb *kr;             /* Redwave: key engine RUBBER BAND (keyrb.h), allocated at start; NULL = CLASSIC only */
     double  ws_heard, ws_pos_out; /* the last WSOLA block: what was heard, and the (smoothed) pos it reported */
     int     ws_heard_set;         /* ... for the first block after it: continue from what was heard */
     float   vu;                   /* peak since the UI last read it */
@@ -351,6 +358,32 @@ typedef struct Deck {
     _Atomic int jumps;            /* bumped on every discontinuity */
 } Deck;
 
+/* ---- limiter (limiter.c, Redwave; audio thread only) ---------------------- */
+#define LIM_CEILING 0.8912509f        /* -1 dBFS */
+#define LIM_RING 512                  /* lookahead, frames: 1.8 ms up to 284 kHz */
+#define LIM_HOLD 4096                 /* lookahead + hold, frames: 13.8 ms up to 296 kHz */
+typedef struct {
+    int      rate, delay, hold, n1, n2;       /* delay: how late the output is, frames */
+    double   k_fast, k_satt, k_srel; float k_switch;
+    int      on, used, warm;
+    float    w;                       /* 0 = OFF .. 1 = ON */
+    uint32_t t, head, tail;           /* frame counter; the queue of gains still held */
+    float    qv[LIM_HOLD]; uint32_t qt[LIM_HOLD];
+    double   fast, slow;              /* the two release stages (double: a float stops short of 1) */
+    float    b1[LIM_RING], b2[LIM_RING]; double sum1, sum2;
+    int      ones;                    /* frames the gain has been exactly 1 */
+    float    ring[LIM_RING][2];       /* delay line */
+    float    over;                    /* tests: the largest sample the safety clamp caught */
+} Limiter;
+void limiter_init(Limiter *l, int rate);
+int  limiter_run(Limiter *l, float *x, float *w, int n, int on, int rate, float *red);
+/* the soft clip above -2 dBFS, with the limiter OFF (decks4all's) */
+static inline float soft_clip(float x) {
+    float ax = fabsf(x);
+    if (ax > 0.8f) { float y = 0.8f + 0.2f * tanhf((ax - 0.8f) / 0.2f); return x < 0 ? -y : y; }
+    return x;
+}
+
 typedef struct Engine {
     SDL_AudioDeviceID dev;
     int     rate;
@@ -360,6 +393,9 @@ typedef struct Engine {
     float   xfade;                /* 0 = A only, 1 = B only */
     int     quantize;
     float   master_vu;
+    int     limiter;              /* limiter on, master and headphones (Settings > Limiter) */
+    int     key_classic;          /* key lock / key shift: 0 Rubber Band, 1 CLASSIC (WSOLA) (Settings > Key engine) */
+    float   lim_red;              /* the master's largest gain reduction since the UI last read it, 1 - gain */
     _Atomic int underruns;
     double  cb_load;              /* callback time / block time */
     /* offline rendering */
@@ -414,6 +450,7 @@ extern const char *OUT_MODE_NAMES[NOUTMODES];
 int     engine_open(int want_rate, int block, int offline);
 /* (re)open the output device(s) for the routing settings; keeps the rate */
 void    engine_routing_apply(const char *master_dev, const char *cue_dev);
+int     engine_limiter_info(int cue, float *over, float *gain);   /* tests (0 master, 1 headphone cue): delay in frames, the most its safety clamp caught (0 = never), gain now */
 const float *engine_cue_buffer(void);               /* cue mix of the last render */
 void    engine_arrange(float *dst, const float *m, const float *c, int frames, int ch);
 void    engine_close(void);
@@ -431,6 +468,8 @@ void    deck_brake(Deck *d);                        /* brake a playing deck now 
 void    deck_cue_down(Deck *d);
 void    deck_cue_up(Deck *d);
 void    deck_sync_toggle(Deck *d);
+int     deck_sync_held(const Deck *d);     /* stopped and following the playing deck: its tempo controls do nothing (call under engine_lock) */
+void    deck_sync_poll(void);              /* UI thread, every frame: the out-of-range message after a load */
 void    deck_loop_toggle(Deck *d);
 void    deck_loop_scale(Deck *d, float factor);
 void    deck_keylock_toggle(Deck *d);
@@ -445,7 +484,7 @@ void    deck_hotcue_up(Deck *d, int i);             /* pad released: a preview f
 void    deck_hotcue_delete(Deck *d, int i);
 void    deck_jog_ticks(Deck *d, int ticks);         /* MIDI wheel: nudge / scrub / scratch */
 void    deck_jog_touch(Deck *d, int on);
-void    jogdiag_poll(double now);                   /* main thread: log the platter's release / coast events (test builds) */
+void    jogdiag_poll(double now);                   /* main thread: log the platter's release / coast events (test builds), count touch lines */
 extern int g_jogdiag;
 void    deck_jog_search(Deck *d, int ticks);        /* fast search */
 float   trim_gain(float knob);                      /* 0..1 knob -> linear gain (0, 1, 3.98) */
@@ -718,6 +757,7 @@ typedef struct {
     int   show_pad_debug;
     char  pad_debug[96];
     float vu[2], vu_peak[2];
+    float lim_db;                 /* master limiter: gain reduction in dB, falls back slowly */
     int   settings;               /* settings page open (from the browser) */
     int   set_sel;
     int   set_scroll;             /* first visible settings row */
@@ -767,9 +807,11 @@ typedef struct {
     char ratings_file[1024];      /* Redwave: song ratings JSON (ratings.c), settings.conf only; "" = off */
     int smp_volume;               /* Redwave: sampler volume in percent (g_smp_gain x 100): Settings 0..150 in 5 % steps,
                                    * the SMP_GAIN knob 0..200; settings.conf smp_volume, missing = 100 */
+    int limiter;                  /* Redwave: limiter, master and headphones; settings.conf limiter, missing = 1 (on) */
+    int key_classic;              /* Redwave: settings.conf key_engine = rubberband (0, also when missing) / classic (1) */
 } Settings;
 extern Settings g_set;
-#define NSETTINGS 21
+#define NSETTINGS 23
 #define SET_PLAYQ 10
 #define SET_BRAKE 11
 #define SET_LEDS 12
@@ -777,10 +819,12 @@ extern Settings g_set;
 #define SET_KEYNOTE 14
 #define SET_FEEDS 15                   /* Redwave: Send stream feeds (loopMIDI) */
 #define SET_SMPVOL 16                  /* Redwave: Sampler volume */
-#define SET_EFFECTS 17
-#define SET_MAPPING 18
-#define SET_AUDIO 19
-#define SET_CREDITS 20                 /* sub-pages: g_ui.sub 1 mapping, 2 audio, 3 credits, 4 effects */
+#define SET_LIMITER 17                 /* Redwave: Limiter */
+#define SET_KEYENG 18                  /* Redwave: Key engine */
+#define SET_EFFECTS 19
+#define SET_MAPPING 20
+#define SET_AUDIO 21
+#define SET_CREDITS 22                 /* sub-pages: g_ui.sub 1 mapping, 2 audio, 3 credits, 4 effects */
 const char *settings_name(int i);
 void        settings_value(int i, char *buf, size_t n);
 void        settings_change(int i, int dir);
@@ -869,6 +913,7 @@ void   helper_poll(double now);             /* every frame (also in tests): re-s
 void   helper_search(const char *s);
 void   helper_sort_by_name(const char *s);  /* "bpm", "bpm-" (descending), "none", ... */
 void   helper_test_drop(int x, int y, const char *const *paths, int n);   /* an Explorer drop at x, y */
+void helper_test_mouse(int x, int y);               /* tests: where the next wheel events happen (-1: the real mouse) */
 void   helper_resize(int w, int h);
 int    helper_shot(const char *path);
 void   helper_log(void);

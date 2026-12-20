@@ -224,22 +224,29 @@ void deck_key_reset(Deck *d) {
  * 0), in one engine_lock so the audio thread sees them in the same block; the
  * de-click and the ks_path latch are the audio thread's, as for KEY RESET.
  * A mapped MIDI tempo fader then needs pickup before it moves the tempo
- * again (tempo_fader() in mapping.c), so it does not jump. */
+ * again (tempo_fader() in mapping.c), so it does not jump. On a stopped deck
+ * that follows the playing one SYNC and the tempo stay (deck_sync_held). */
 void deck_sync_reset(Deck *d) {
-    /* A deck synced to this one is unsynced first, so it keeps its current
-     * tempo instead of jumping along with the reset (it may be on air). */
+    /* A playing deck synced to this one is unsynced first, so it keeps its current
+     * tempo instead of jumping along with the reset. A stopped one that follows this
+     * playing deck (held) stays synced and follows the reset tempo. */
     Deck *o = &g_eng.deck[!d->id];
     engine_lock();
-    int freed = o->sync; if (freed) { o->sync = 0; o->pll = 1; }
-    d->sync = 0; d->pll = 1; d->tempo = 0; d->key_shift = 0;
+    int held = deck_sync_held(d);                     /* (settles who follows whom, before o->sync is read) */
+    int follows = deck_sync_held(o), freed = o->sync && !follows;
+    if (freed) { o->sync = 0; o->pll = 1; }
+    if (!held) { d->sync = 0; d->pll = 1; d->tempo = 0; }
+    d->key_shift = 0;
     engine_unlock();
     double bpm = deck_has_grid(d) ? d->track->bpm : 0;
     int k = deck_key(d);
+    if (held) { ui_toast("DECK %c: KEY RESET%s%s, follows deck %c", 'A' + d->id, k ? " -- " : "", k ? key_text(k) : "", 'A' + !d->id); return; }
     char b[48] = "";
     if (bpm > 0) snprintf(b, sizeof b, "%.2f BPM", bpm);
     if (k) snprintf(b + strlen(b), sizeof b - strlen(b), "%s%s", b[0] ? ", " : "", key_text(k));
     ui_toast("DECK %c: RESET%s%s%s", 'A' + d->id, b[0] ? " -- " : "", b,
-             freed ? (d->id ? " (deck A unsynced, keeps its tempo)" : " (deck B unsynced, keeps its tempo)") : "");
+             freed ? (d->id ? " (deck A unsynced, keeps its tempo)" : " (deck B unsynced, keeps its tempo)")
+             : follows ? (d->id ? " (deck A follows)" : " (deck B follows)") : "");
 }
 
 /* Shift d so its effective key is the other deck's, or that key's relative
