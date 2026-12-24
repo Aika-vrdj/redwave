@@ -1,10 +1,13 @@
 <p align="center">
-  <img src="art/logo/redwave-wordmark-preview.svg" alt="Redwave" width="480">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="art/logo/redwave-wordmark-preview.svg">
+    <img src="art/logo/redwave-wordmark-panel.svg" alt="Redwave" width="480">
+  </picture>
 </p>
 
 <p align="center">
   <b>A two-deck DJ app built for live streaming.</b> 🌊<br>
-  Mix on your controller, and let your whole stream ride the wave.
+  Mix with your controller, keyboard or mouse, and let your whole stream ride the wave.
 </p>
 
 <p align="center">
@@ -14,9 +17,9 @@
 
 ---
 
-**Redwave** is a lean, fast two-deck DJ player for streamers who DJ live with a
-controller. It plays your own music files, keeps the decks in sync and in key,
-works hand in hand with a Pioneer-style controller, and sends what is happening
+**Redwave** is a lean, fast two-deck DJ player for streamers who DJ live. It plays your own music files, keeps the decks in sync and in key,
+works hand in hand with a Pioneer-style controller (or just your mouse and
+keyboard), and sends what is happening
 on the decks out to the rest of your stream setup, so overlays, lights and
 avatars can follow the music.
 
