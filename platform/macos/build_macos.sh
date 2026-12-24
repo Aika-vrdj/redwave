@@ -1,5 +1,6 @@
 #!/bin/bash
 # Builds "decks4all.app" on a Mac (Apple Silicon or Intel).
+# Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md).
 #
 #   cd decks4all-1.0 && ./platform/macos/build_macos.sh
 #

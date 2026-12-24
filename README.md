@@ -45,18 +45,35 @@ sync, effects) are Kim's work. We bent it towards live streaming.
 |---|---|
 | ![Library window](docs/screenshots/library.png) | ![Skins](docs/screenshots/skins.png) |
 
-## New since 1.1.0 (in the code, not in a download yet)
+## What's new in 1.3.0
 
+1.3.0 is the first Redwave release published here, so the download also
+holds everything from 1.1 and 1.2 (below).
+
+- **Mouse control**: each deck has a row of buttons (CUE, play, SYNC, headphones, beat jumps, loop, hot cues), and VOL, TRIM, EQ and the crossfader can be dragged; click the overview to jump, drag a waveform to scrub. Settings > Mouse control on the decks turns the deck buttons off for a show; a controller fader the mouse moved waits until you reach it, so nothing jumps
+- **Set up by mouse**: a library icon and a gear (Settings) under the crossfader; Settings, BROWSE and the mapping page work by click and wheel
+- **Load songs by mouse**: right-click a song in the library window > **Send to deck A / B**, or drag it onto a deck
+- **Your own song ratings**: click the stars in the library window's RATING column (1 to 5, click again to clear); every change is kept with its date
+- **Song logs and recaps**: `history.jsonl` now also records the key, the session and whether the stream feeds were on, and `history_ends.jsonl` when each song really ended; the **recap script** (`tools/redwave_recap.py`, in the zip and here) turns them into a recap file for a show, week, month or year, ready to give to an AI chat or to make recap cards (needs Python, see [`docs/RECAPS.md`](docs/RECAPS.md))
+- **Button & MIDI mapping** shows your keyboard keys (KEYBOARD column) when no gamepad is connected
+- Times never show 60 seconds (01:60.0 is now 02:00.0)
+
+## Also in this download: 1.2
+
+- **Play from the keyboard**: deck A on the left hand, deck B on the right, **F1** shows the keys; Settings > Keyboard hotkeys turns them off for typing in chat
 - **Rubber Band** key lock and key shift: key changes stay steady, deep bass included
 - **SYNC follows the playing deck**: loading or starting a song never changes the speed of the one on air
 - **Limiter** (-1 dBFS) on the master and the headphones, last in the chain
 - **TRIM** from -12 to +12 dB, with mute all the way left
 - **GRID SNAP** makes the beat you snap beat 1 of the bar
+- The stream feed's deck on air follows the trims and the crossfader, and the lights follow it
+- Button & MIDI mapping lists the functions by what they are for
 - Cues stay at the very start of a song, and an early PLAY keeps the first kick
 - Loops can't run off the start or end of a song
-- On Windows: plays MP4, M4A, AAC, WMA, WebM, Opus and Ogg files
+- On Windows: plays MP4, M4A, AAC, WMA, WebM, Opus and Ogg files, and only one copy runs at a time
+- A new logo and icon
 
-## What's new in 1.1.0
+## Also in this download: 1.1
 
 - **Beat FX** for the DDJ-FLX4's BEAT FX section, and a Settings > Effects page
 - **Quantized PLAY** starts at once, lined up with the playing deck (with or without SYNC)
@@ -83,19 +100,22 @@ All the details: [`CHANGES-REDWAVE.md`](CHANGES-REDWAVE.md).
 
 ### Controller
 - Made for the **Pioneer DJ DDJ-FLX4**, and works with other MIDI controllers, gamepads and keyboard
+- No controller? Play from the **keyboard**: deck A on the left hand, deck B on the right; **F1** shows the keys
 - Jog wheels: side nudge, top platter with release coast, touch and fast search
 - Performance pads, with hot cue hold-to-preview
 - The **BEAT FX** section: FX SELECT, BEAT left / right, LEVEL / DEPTH, ON / OFF, RELEASE FX and the channel switch
 - Button lights, level meters and loop lights sent back to the controller
 - Tempo **+1 / -1 BPM** buttons and **soft takeover** on the tempo fader (no jumps after a reset)
 - MIDI learn for almost everything
+- No controller at all? The **mouse** plays too: deck buttons, faders, knobs and the crossfader
 
 ### Library
 - Crates, with drag and drop, from the library window or straight from Explorer
 - Sort by artist, title, BPM, key, time or rating
 - A **separate, resizable library window**, so you can pick the next track without covering the decks; songs played this session show greyed
 - **Clean song names** from `songs.tsv`, without touching your files
-- **Rating stars** (0-5) from a ratings file another program writes, updated within seconds
+- **Your own rating stars** (1-5), a click in the library window; or stars from a ratings file another program writes (for example your chat's votes), updated within seconds
+- **Send to deck A / B** from the right-click menu, or drag a song onto a deck
 - One-time import of your **Mixxx** crates, playlists, keys and song names
 
 ### Keys
@@ -106,18 +126,26 @@ All the details: [`CHANGES-REDWAVE.md`](CHANGES-REDWAVE.md).
 
 ### For streamers
 - **Now-playing JSON and history**: `nowplaying.json` shows both decks and the one on air, and `history.jsonl` logs every track that went on air
+- **Recaps**: `tools/redwave_recap.py` turns that history into recap files for a show, week, month or year (see [`docs/RECAPS.md`](docs/RECAPS.md))
 - **loopMIDI feeds**: sends BPM, on-air deck, beat pulses, knob positions and sampler triggers over virtual MIDI ports (loopMIDI), so overlays, light shows and avatars can follow the music
 - **Sampler** with 4 banks of 16 one-shot pads, fired from the controller or the library window, with its own volume
 - Esc never quits, and the deck window remembers where it was, so every show starts the same
 
 ### Look
-- **10 skins**, including the new dark **REDWAVE** (black and red, like the logo), **MIDNIGHT** and **GRAPHITE**
+- **10 skins**, including the new dark **REDWAVE** (black and red, like the logo; the default), **MIDNIGHT** and **GRAPHITE**
 
 ## Download
 
-Get the latest **`redwave-<version>-Windows.zip`** from [Releases](../../releases),
-unzip it and run **`redwave.exe`**. Windows 10 or 11, x64. No installer: it is a
-single portable file.
+Get **`redwave-1.3.0-Windows.zip`** (or the newest `redwave-<version>-Windows.zip`)
+from [Releases](../../releases), unzip it anywhere and run **`redwave.exe`**.
+Windows 10 or 11, x64. No installer: it is a single portable file. The zip
+holds one folder, `redwave`, with `redwave.exe`, `README-Windows.txt`,
+`CONTROLS.md`, `LICENSE` (GPL-3.0), `THIRD_PARTY.md`, the licence texts of
+the parts built in (`LICENSE-SDL2.txt`, `LICENSE.font-barlow.txt`,
+`LICENSE-MinGW-w64-runtime.txt`), and the recap script:
+`tools/redwave_recap.py` with its guide `RECAPS.md` (the script needs
+[Python](https://www.python.org) 3.8 or newer; Redwave itself does not). The
+source of each release is the tag of the same name here (for 1.3.0: `v1.3.0`).
 
 Settings, mapping, crates and the analysis cache live in `%APPDATA%\decks4all`.
 The decks4all name of that folder is kept for compatibility, so an existing
@@ -126,10 +154,11 @@ decks4all setup carries over.
 ## Quick start
 
 1. Run `redwave.exe`.
-2. Point it at your music folder (or drop a folder onto the window). New tracks are analysed in the background, a few seconds each, then cached.
-3. Plug in your controller.
-4. Open **Settings > Button & MIDI mapping** and use **MIDI learn** (press X, then move the control) to map your buttons, pads and knobs.
-5. For stream feeds, create the loopMIDI ports (see below), then switch on **Settings > Send stream feeds (loopMIDI)**. It is off at every start, on purpose.
+2. Music: it starts in your Windows **Music** folder. For another folder, drag it (or any track in it) onto the window, or go there in BROWSE (Left = folder up, Right = open); it is remembered. New tracks are analysed in the background, a few seconds each, then cached.
+3. Sound: pick the output (and a headphone output for cueing, if you have one) in **Settings > Audio routing & headphone cue**. To open **Settings**: click the **gear** under the crossfader; or on the keyboard press **Enter** (BROWSE), then **P**; on a gamepad press **START** (BROWSE), then **R2**.
+4. Load a song: **F2** (or the library icon under the crossfader) opens the library window; right-click a song > **Send to deck A / B**, or drag it onto a deck. Then play with the mouse (the buttons under each deck), from the keyboard (**F1** shows the keys; Enter in that map turns the keyboard hotkeys on or off), or plug in your controller.
+5. Open **Settings > Button & MIDI mapping** and use **MIDI learn** (select a function, click **MIDI LEARN** or press **S** on the keyboard or **X** on a gamepad, then move the control) to map your buttons, pads and knobs. On the **DDJ-FLX4** only the **BEAT FX** section works out of the box; everything else (decks, pads, jog wheels, mixer, browse) is set once with MIDI learn and then saved.
+6. For stream feeds, create the loopMIDI ports (see below), then switch on **Settings > Send stream feeds (loopMIDI)**. It is off at every start, on purpose.
 
 How to play, every control and the MIDI message table:
 [`port/decks4all/CONTROLS.md`](port/decks4all/CONTROLS.md).
@@ -184,7 +213,7 @@ make fetch-sdl-windows        # once: the official SDL2 2.32.10 MinGW files
 make windows CC_WIN=gcc WINDRES=windres STRIP_WIN=strip
 ```
 
-This makes `build/win/redwave.exe` and `dist/redwave-1.1.0-Windows.zip`.
+This makes `build/win/redwave.exe` and `dist/redwave-1.3.0-Windows.zip`.
 
 Other platforms and the full details are in [`docs/BUILDING.md`](docs/BUILDING.md).
 How the code fits together is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
@@ -209,8 +238,10 @@ Third-party parts keep their own licenses (all GPL-compatible), listed in
 
 - [SDL2](https://libsdl.org) (zlib license)
 - dr_libs (dr_mp3, dr_flac, dr_wav) by David Reid (public domain / MIT-0)
+- Rubber Band Library 4.0.0 by Chris Cannam, Particular Programs Ltd (GPL-2.0-or-later, used under GPL-3.0)
 - stb_truetype and stb_image_write by Sean Barrett (public domain / MIT)
 - Barlow Condensed font by Jeremy Tribby (SIL Open Font License 1.1)
+- On Windows, the MinGW-w64 runtime and winpthreads (BSD / MIT style, notices in `LICENSE-MinGW-w64-runtime.txt`) and the GCC runtime libraries (GPL-3.0 with the GCC Runtime Library Exception), linked into the exe
 
 Modified by Aika, 2026. Changed source files say so at the top.
 

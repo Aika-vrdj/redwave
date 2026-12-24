@@ -49,7 +49,9 @@ const char *BNAME[B_COUNT] = { "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "SELE
                                "L3", "R3", "UP", "DOWN", "LEFT", "RIGHT" };
 static int    g_map[64];
 static int    g_held[B_COUNT];
-static int    g_kb_held[B_COUNT];                 /* held from the keyboard (released when the deck window loses focus) */
+static int    g_key_btn[SDL_NUM_SCANCODES];      /* a held key: the button it pressed + 1 (menus, arrows, Enter) */
+static int    g_key_act[SDL_NUM_SCANCODES];      /* ... or the action it pressed (the deck keys) */
+static SDL_Window *g_deck_win;                    /* F11 */
 static double g_deck_focus_at = -10;              /* when the deck window last gained focus (Esc guard) */
 static Uint32 g_down_at[B_COUNT], g_repeat_at[B_COUNT];
 static int    g_axis[4];
@@ -59,6 +61,14 @@ static float  g_inv[4];
 static SDL_Joystick *g_joy;
 static SDL_GameController *g_gc;          /* desktop: any standard gamepad, by position */
 static int g_desktop;                      /* not started by the PortMaster launcher */
+static int g_pad_sim = -1;                  /* tests: padsim=1 / 0 acts as if a gamepad is / is not connected */
+/* the mapping page's button column: the keyboard on a computer with no gamepad connected,
+ * else the pad buttons (handheld, or a gamepad plugged in; a MIDI controller is not a pad) */
+int map_keys_mode(void) {
+    if (!plat_desktop()) return 0;                    /* (= g_desktop, which the test mode does not set) */
+    if (g_pad_sim >= 0) return !g_pad_sim;
+    return !g_gc && !(g_joy && SDL_JoystickGetAttached(g_joy));
+}
 
 static void pad_config(void) {
     for (int i = 0; i < 64; i++) g_map[i] = -1;
@@ -135,6 +145,7 @@ static void load_to(int k) {
     }
     if (d->playing) {
         ui_toast("DECK %c is playing -- pause it to load", 'A' + k);
+        if (helper_visible()) helper_toast("Deck %c is playing -- pause it to load", 'A' + k);
         od2_log("load: refused, deck %c is playing (playing %d, touch %d, follow %d, speed %.3f, brake %d, preview %d, at %.1f s)", 'A' + k,
                 d->playing, d->mj_touch, d->mj_follow, d->cur_speed, d->brake, d->cue_preview, deck_seconds(d));
         return;
@@ -208,9 +219,24 @@ static void map_sel_step(int d) {
     else r = r < 0 ? 0 : r >= n ? n - 1 : r;
     g_ui.sub_sel = mapping_menu_act(r);
 }
+/* keyboard column: the A key clears a row's MIDI control only on a second press on the same
+ * row (A is also deck A's CUE key, so people press it to try it). Anything else, another row,
+ * a click, leaving the page or 3 s ends the wait; a held key does not repeat (key_event) */
+#define MAP_CLEAR_S 3000
+static struct { int act; Uint32 until; } g_mclr;
+static void map_clear_cancel(void) { g_mclr.act = 0; }
+static void map_clear_midi_now(int act) {
+    map_clear_cancel();
+    if (!g_midi_map[act].type) { ui_toast("No MIDI to clear"); return; }
+    memset(&g_midi_map[act], 0, sizeof g_midi_map[act]);
+    od2_log("mapping: %s MIDI cleared (keyboard column: pad buttons kept)", mapping_action_key(act));
+    ui_toast("MIDI CLEARED");
+}
 static void mapping_menu_press(int b) {
     char m[200];
     int act = g_ui.sub_sel;                          /* row 0 = reset, row k = action k */
+    if (b != B_Y) map_clear_cancel();
+    if (g_ui.map_wait && map_keys_mode()) { g_ui.map_wait = 0; ui_toast("No gamepad -- button assignment cancelled"); return; }
     if (g_ui.map_wait) {
         if (b == B_SELECT) return;
         g_ui.map_wait = 0;
@@ -226,10 +252,11 @@ static void mapping_menu_press(int b) {
     case B_R1:   map_sel_step(+8); g_ui.map_confirm = 0; break;
     case B_A:
         if (act == 0) {
-            if (!g_ui.map_confirm) { g_ui.map_confirm = 1; ui_toast("Press A again to restore the default mapping"); break; }
+            if (!g_ui.map_confirm) { g_ui.map_confirm = 1; ui_toast("Press %s again to restore the default mapping", ui_btn(B_A)); break; }
             mapping_defaults(); g_ui.map_confirm = 0; ui_toast("DEFAULT MAPPING RESTORED");
-        } else if (action_continuous(act) == 2) ui_toast(act == ACT_BROWSE_SCROLL || act == ACT_CRATE_SCROLL ? "For the browse knob: press X, then turn it" : "For a jog wheel: press X, then turn it");
-        else if (action_continuous(act)) ui_toast("For a MIDI fader / knob: press X, then move it");
+        } else if (action_continuous(act) == 2) ui_toast(act == ACT_BROWSE_SCROLL || act == ACT_CRATE_SCROLL ? "For the browse knob: press %s, then turn it" : "For a jog wheel: press %s, then turn it", ui_btn(B_X));
+        else if (action_continuous(act)) ui_toast("For a MIDI fader / knob: press %s, then move it", ui_btn(B_X));
+        else if (map_keys_mode()) ui_toast("The keyboard keys are fixed (F1 shows them) -- %s: MIDI learn", ui_btn(B_X));
         else { g_ui.map_wait = 1; g_ui.map_wait_until = SDL_GetTicks() + 6000; }
         break;
     case B_X:
@@ -238,7 +265,16 @@ static void mapping_menu_press(int b) {
         mapping_midi_learn(act);
         break;
     case B_Y:
+        if (map_keys_mode()) g_ui.map_confirm = 0;  /* the keyboard's A ends a pending RESTORE (the confirms never mix) */
         if (act == 0) break;
+        if (map_keys_mode()) {                       /* no pad column on screen: clear only the MIDI part, never a hidden pad button */
+            if (!g_midi_map[act].type) { map_clear_cancel(); ui_toast("No MIDI to clear"); break; }
+            if (g_mclr.act == act) { map_clear_midi_now(act); break; }
+            g_mclr.act = act; g_mclr.until = SDL_GetTicks() + MAP_CLEAR_S;
+            ui_toast("Press A again to clear the MIDI control");   /* the A key is the pad's Y on this page */
+            od2_log("mapping: %s: A again to clear its MIDI", mapping_action_key(act));
+            break;
+        }
         mapping_clear(act, m, sizeof m); ui_toast("%s", m[0] ? m : "CLEARED");
         break;
     case B_B: case B_START:
@@ -449,9 +485,12 @@ static void release(int b) {
  * BROWSE (as START does). With nothing open it does nothing -- a stray key
  * must never end a live set; quitting is the window's X or SELECT + START.
  * The first such press of a session says so in a toast. */
-static void esc_press(void) {
+static void esc_how(const char *how);
+static void esc_press(void) { esc_how("Esc"); }
+static void esc_how(const char *how) {
     static int told;
     const char *what = NULL;
+    if (g_ui.keymap) { g_ui.keymap = 0; od2_log("main: %s closed the keyboard map", how); return; }
     if (g_ui.settings) {
         if (g_ui.sub == 1 && g_ui.map_wait) { g_ui.map_wait = 0; ui_toast("Cancelled"); what = "button assignment"; }
         else if (g_ui.sub == 1 && mapping_midi_learning() > 0) { mapping_midi_learn(-1); ui_toast("MIDI learn cancelled"); what = "MIDI learn"; }
@@ -460,9 +499,394 @@ static void esc_press(void) {
     }
     else if (g_ed.open) { editor_close(); what = "grid editor"; }
     else if (g_ui.browser) { g_ui.browser = 0; what = "browse"; }
-    if (what) { od2_log("main: Esc closed %s", what); return; }
+    if (what) { od2_log("main: %s closed %s", how, what); return; }
     od2_log("main: Esc -- nothing open, ignored%s", told ? "" : " (toast: Esc doesn't quit)");
     if (!told) { told = 1; ui_toast("Esc doesn't quit -- use the window's X"); }
+}
+
+/* ---- the deck window's keyboard ----------------------------------------------------
+ * Its own fixed layout, by physical key (scancode), so it sits the same on any keyboard
+ * layout; the F1 map names the keys as the user's layout prints them. Deck A on the left
+ * hand, deck B on the right. Only on the deck screen and without Ctrl / Alt / Win; Shift
+ * changes the arrows only. Menus, Settings, the grid editor and BROWSE keep the keys they
+ * had (letters as pad buttons: L = A, K = B, S = X, A = Y, Q / W / O / P = L1 / L2 / R1 / R2,
+ * Z / M = L3 / R3, Enter = START, left Shift = SELECT). Every key remembers what it pressed
+ * and lets exactly that go, whatever changed meanwhile (Shift, a menu, the F1 map); the
+ * deck window losing focus lets go of all of them. */
+const KeyBind KEY_LAYOUT[] = {
+    { SDL_SCANCODE_1, 0, ACT_A_HOTCUE_1, "HOT CUE 1" }, { SDL_SCANCODE_2, 0, ACT_A_HOTCUE_2, "HOT CUE 2" },
+    { SDL_SCANCODE_3, 0, ACT_A_HOTCUE_3, "HOT CUE 3" }, { SDL_SCANCODE_4, 0, ACT_A_HOTCUE_4, "HOT CUE 4" },
+    { SDL_SCANCODE_5, 0, ACT_A_TEMPO0, "TEMPO 0" },
+    { SDL_SCANCODE_Q, 0, ACT_A_SYNC, "SYNC" }, { SDL_SCANCODE_W, 0, ACT_A_LOOP, "LOOP" },
+    { SDL_SCANCODE_E, 0, ACT_A_LOOP_HALF, "LOOP \xC3\xB7" "2" }, { SDL_SCANCODE_R, 0, ACT_A_LOOP_X2, "LOOP x2" },
+    { SDL_SCANCODE_T, 0, ACT_A_KEYLOCK, "KEY LOCK" },
+    { SDL_SCANCODE_A, 0, ACT_A_CUE, "CUE" }, { SDL_SCANCODE_S, 0, ACT_A_PLAY, "PLAY" }, { SDL_SCANCODE_D, 0, ACT_A_PFL, "PHONES" },
+    { SDL_SCANCODE_F, 0, ACT_A_HPF, "HPF LOCK" },
+    { SDL_SCANCODE_Z, 0, ACT_A_JUMP_BACK, "-16" }, { SDL_SCANCODE_X, 0, ACT_A_JUMP_BACK_8, "-8" },
+    { SDL_SCANCODE_C, 0, ACT_A_JUMP_FWD_8, "+8" }, { SDL_SCANCODE_V, 0, ACT_A_JUMP_FWD, "+16" },
+    { SDL_SCANCODE_B, 0, ACT_XF_A, "CUT A" },
+    { SDL_SCANCODE_7, 0, ACT_B_HOTCUE_1, "HOT CUE 1" }, { SDL_SCANCODE_8, 0, ACT_B_HOTCUE_2, "HOT CUE 2" },
+    { SDL_SCANCODE_9, 0, ACT_B_HOTCUE_3, "HOT CUE 3" }, { SDL_SCANCODE_0, 0, ACT_B_HOTCUE_4, "HOT CUE 4" },
+    { SDL_SCANCODE_6, 0, ACT_B_TEMPO0, "TEMPO 0" },
+    { SDL_SCANCODE_U, 0, ACT_B_SYNC, "SYNC" }, { SDL_SCANCODE_I, 0, ACT_B_LOOP, "LOOP" },
+    { SDL_SCANCODE_O, 0, ACT_B_LOOP_HALF, "LOOP \xC3\xB7" "2" }, { SDL_SCANCODE_P, 0, ACT_B_LOOP_X2, "LOOP x2" },
+    { SDL_SCANCODE_Y, 0, ACT_B_KEYLOCK, "KEY LOCK" },
+    { SDL_SCANCODE_J, 0, ACT_B_CUE, "CUE" }, { SDL_SCANCODE_K, 0, ACT_B_PLAY, "PLAY" }, { SDL_SCANCODE_L, 0, ACT_B_PFL, "PHONES" },
+    { SDL_SCANCODE_H, 0, ACT_B_HPF, "HPF LOCK" },
+    { SDL_SCANCODE_M, 0, ACT_B_JUMP_BACK, "-16" }, { SDL_SCANCODE_COMMA, 0, ACT_B_JUMP_BACK_8, "-8" },
+    { SDL_SCANCODE_PERIOD, 0, ACT_B_JUMP_FWD_8, "+8" }, { SDL_SCANCODE_SLASH, 0, ACT_B_JUMP_FWD, "+16" },
+    { SDL_SCANCODE_N, 0, ACT_XF_B, "CUT B" },
+    { SDL_SCANCODE_LEFT, 1, ACT_LOAD_A, "LOAD A" }, { SDL_SCANCODE_RIGHT, 1, ACT_LOAD_B, "LOAD B" },
+    { SDL_SCANCODE_UP, 1, ACT_QUANTIZE, "QUANTIZE" }, { SDL_SCANCODE_DOWN, 1, ACT_XF_CENTRE, "CENTRE" },
+};
+const int KEY_LAYOUT_N = (int)(sizeof KEY_LAYOUT / sizeof KEY_LAYOUT[0]);
+
+static void keys_release_all(const char *why) {
+    int n = 0;
+    for (int s = 0; s < SDL_NUM_SCANCODES; s++) {
+        if (g_key_act[s]) { int a = g_key_act[s]; g_key_act[s] = 0; mapping_act_up(a); n++; }
+        if (g_key_btn[s]) { int b = g_key_btn[s] - 1; g_key_btn[s] = 0; if (g_held[b]) release(b); n++; }
+    }
+    if (n) od2_log("keys: %d held key%s let go (%s)", n, n == 1 ? "" : "s", why);
+}
+
+/* Settings > Keyboard hotkeys, from the F1 map (Enter or a click); held keys are let go in continuous() */
+static void hotkeys_toggle(const char *how) {
+    g_set.kb_hotkeys = !g_set.kb_hotkeys;
+    settings_save();
+    od2_log("keys: hotkeys %s (%s)", g_set.kb_hotkeys ? "on" : "off", how);
+    ui_toast("Keyboard hotkeys %s", g_set.kb_hotkeys ? "ON" : "OFF");
+}
+
+/* a left click in the deck window (layout pixels) on the F1 map: only its switch takes one */
+static void deck_click(int x, int y) {
+    const int *r = g_ui.keymap_btn;
+    if (g_ui.keymap && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]) hotkeys_toggle("click");
+}
+
+/* ---- the deck window's mouse (desktop) -----------------------------------------------
+ * What a click reaches is what the last frame drew there (ui_hit_at). Setup by mouse:
+ * the Library and Settings icons, Settings and its pages, BROWSE, the mapping page.
+ * The click that brings the window to the front presses nothing. */
+#define FOCUS_CLICK_S 0.25                          /* a press this soon after the window got the focus brought it there */
+static void mapping_click(const UiHit *h) {
+    map_clear_cancel();                              /* a click ends a pending A-key clear */
+    if (h->kind == HIT_CANCEL) {                     /* waiting for a pad button / MIDI control: a click cancels */
+        if (g_ui.map_wait) { g_ui.map_wait = 0; ui_toast("Cancelled"); }
+        else if (mapping_midi_learning() > 0) { mapping_midi_learn(-1); ui_toast("MIDI learn cancelled"); }
+        return;
+    }
+    if (h->kind == HIT_ROW) {
+        int act = mapping_menu_act(h->a);
+        if (act != g_ui.sub_sel) { g_ui.sub_sel = act; g_ui.map_confirm = 0; }
+        else if (act == 0) mapping_menu_press(B_A);  /* RESTORE THE DEFAULT MAPPING: twice, as with the pad */
+        return;
+    }
+    g_ui.sub_sel = h->a;
+    if (h->kind == HIT_MAP_CLEAR && map_keys_mode()) {   /* the x clears at once, as before (the A key asks twice) */
+        if (g_ui.map_wait || mapping_midi_learning() > 0) { mapping_menu_press(B_Y); return; }   /* (only cancels the wait) */
+        map_clear_midi_now(h->a); return;
+    }
+    mapping_menu_press(h->kind == HIT_MAP_PAD ? B_A : h->kind == HIT_MAP_MIDI ? B_X : B_Y);
+}
+static void settings_click(const UiHit *h) {
+    if (g_ui.sub == 1) { mapping_click(h); return; }
+    if (g_ui.sub == 3) return;                       /* credits: only the wheel and BACK */
+    int *sel = g_ui.sub ? &g_ui.sub_sel : &g_ui.set_sel;
+    if (h->kind == HIT_ROW) {
+        if (*sel != h->a) { *sel = h->a; return; }   /* the first click selects */
+        if (!g_ui.sub && h->a >= SET_EFFECTS) settings_press(B_A);   /* the selected page row opens it */
+        return;
+    }
+    if (h->kind == HIT_DEC || h->kind == HIT_INC) {   /* < > change only the row already selected; elsewhere they select it */
+        if (*sel != h->a) { *sel = h->a; return; }
+        settings_press(h->kind == HIT_DEC ? B_LEFT : B_RIGHT);
+    }
+}
+/* ---- the decks by mouse ---------------------------------------------------------------
+ * One press at a time: a held button (CUE and hot cues preview while held, as on the pads),
+ * a fader / knob / crossfader drag (moves by how far the mouse moves, never jumps to it), or
+ * a waveform scrub (the platter, from 4 px of movement: a plain click on a playing deck does
+ * nothing). Whatever is held is let go on the release, and also when the release is lost:
+ * the window loses the focus, the mouse leaves it, a page (Settings, BROWSE, the editor, the
+ * F1 map) opens, or the button is found up without a release (checked every frame). */
+static struct { int on, kind, a, k, act, button, x, y, x0, touch, test; double rest, tick_at; } g_md;
+static double g_mnow;                                  /* the frame's time (test time in tests) */
+static struct { int k; double at; } g_mlift;           /* a scrubbed platter let go a moment later */
+#define MOUSE_LIFT_S 0.08                              /* > the jog's 70 ms release window: no speed, so no coast */
+static float *mixer_ptr(int k, int ctl) {
+    Deck *d = &g_eng.deck[k];
+    return ctl == MX_VOL ? &d->volume : ctl == MX_TRIM ? &d->trim : &d->eq[ctl - MX_HI];
+}
+static int mixer_act(int k, int ctl) {
+    if (ctl == MX_VOL) return k ? ACT_B_VOL : ACT_A_VOL;
+    if (ctl == MX_TRIM) return k ? ACT_B_TRIM : ACT_A_TRIM;
+    return (k ? ACT_B_EQ_HI : ACT_A_EQ_HI) + ctl - MX_HI;
+}
+static void mouse_lift(void) { if (g_mlift.k) { deck_jog_touch(&g_eng.deck[g_mlift.k - 1], 0); g_mlift.k = 0; } }
+static void mouse_end(const char *why) {
+    if (!g_md.on) return;
+    if (g_md.act) mapping_act_up(g_md.act);
+    if (g_md.touch) {                                 /* a mouse scrub never flings the platter into a coast: */
+        mouse_lift();                                 /* it is let go once it has been still for a moment */
+        if (g_mnow - g_md.tick_at < MOUSE_LIFT_S) { g_mlift.k = g_md.k + 1; g_mlift.at = g_md.tick_at + MOUSE_LIFT_S; }
+        else deck_jog_touch(&g_eng.deck[g_md.k], 0);
+    }
+    if (why) od2_log("mouse: let go (%s)", why);
+    g_ui.mouse_held[0] = g_ui.mouse_held[1] = 0;
+    memset(&g_md, 0, sizeof g_md);
+}
+/* a press on the deck screen; 1 if it was the decks' */
+static int deck_mouse_press(const UiHit *h, int x, int y, int button, int clicks) {
+    const int off = ACT_B_CUE - ACT_A_CUE;
+    int right = button == SDL_BUTTON_RIGHT;
+    switch (h->kind) {
+    case HIT_DECK_BTN: {
+        int k = h->a / DB_N, id = h->a % DB_N, act = 0, hold = 0;
+        switch (id) {
+        case DB_CUE: act = ACT_A_CUE; hold = 1; break;
+        case DB_PLAY: act = ACT_A_PLAY; break;
+        case DB_SYNC: act = ACT_A_SYNC; break;
+        case DB_PFL: act = ACT_A_PFL; break;
+        case DB_JB8: act = right ? ACT_A_JUMP_BACK : ACT_A_JUMP_BACK_8; hold = 1; break;   /* right-click: 16 beats */
+        case DB_JF8: act = right ? ACT_A_JUMP_FWD : ACT_A_JUMP_FWD_8; hold = 1; break;
+        case DB_LHALF: act = ACT_A_LOOP_HALF; hold = 1; break;
+        case DB_LOOP: act = ACT_A_LOOP; break;
+        case DB_LX2: act = ACT_A_LOOP_X2; hold = 1; break;
+        default: {
+            int i = id - DB_HOT1;
+            if (right) act = ACT_A_HOTCUE_DEL_1 + i;   /* right-click: delete */
+            else { act = ACT_A_HOTCUE_1 + i; hold = 1; }   /* click: set or jump; held: preview, as the pads */
+        }
+        }
+        if (right && id != DB_JB8 && id != DB_JF8 && id < DB_HOT1) return 1;   /* right-click does nothing else */
+        act += k * off;
+        od2_log("mouse: deck %c button %d -> %s%s", 'A' + k, id, mapping_action_key(act), right ? " (right)" : "");
+        mapping_act_down(act);
+        if (hold) {                                  /* lit while held; let go on the release */
+            g_md.on = 1; g_md.kind = h->kind; g_md.k = k; g_md.button = button;
+            g_md.act = act == ACT_A_CUE + k * off || (act >= ACT_A_HOTCUE_1 + k * off && act <= ACT_A_HOTCUE_8 + k * off) ? act : 0;
+            g_ui.mouse_held[k] |= 1 << id;
+        }
+        return 1;
+    }
+    case HIT_FADER: case HIT_XFADER: {
+        int k = h->kind == HIT_FADER ? h->a / MX_N : 0, ctl = h->kind == HIT_FADER ? h->a % MX_N : 0;
+        if (right) return 1;
+        int act = h->kind == HIT_XFADER ? ACT_XFADER : mixer_act(k, ctl);
+        if (clicks >= 2) {                           /* double-click: back to the default */
+            if (h->kind == HIT_FADER && (ctl == MX_VOL || ctl == MX_TRIM) && g_eng.deck[k].playing) {   /* on air: no jump */
+                od2_log("mouse: %s double-click ignored: deck %c is playing", mapping_action_key(act), 'A' + k);
+                return 1;
+            }
+            float *p = h->kind == HIT_XFADER ? &g_eng.xfade : mixer_ptr(k, ctl);
+            *p = h->kind == HIT_FADER && ctl == MX_VOL ? 1.f : 0.5f;
+            if (h->kind == HIT_FADER && ctl >= MX_HI) g_eng.deck[k].eq_kill[ctl - MX_HI] = 0;
+            mapping_mouse_moved(act);
+            od2_log("mouse: %s reset by a double-click", mapping_action_key(act));
+            return 1;
+        }
+        g_md.on = 1; g_md.kind = h->kind; g_md.a = h->a; g_md.k = k; g_md.button = button; g_md.x = x; g_md.y = y;
+        return 1;
+    }
+    case HIT_QUANT: if (!right) mapping_act_down(ACT_QUANTIZE); return 1;
+    case HIT_OVERVIEW: {
+        if (right) return 1;
+        double s = ui_overview_seconds(h->a, x);
+        Deck *d = &g_eng.deck[h->a];
+        if (s >= 0 && d->track) {
+            double f = s * d->track->rate;
+            if (d->loop_on && (f < d->loop_start || f >= d->loop_end)) deck_loop_toggle(d);   /* outside the loop: it ends */
+            deck_seek_seconds(d, s); od2_log("mouse: deck %c overview -> %.1f s", 'A' + h->a, s);
+        }
+        return 1;
+    }
+    case HIT_WAVE:
+        if (right) return 1;
+        g_md.on = 1; g_md.kind = h->kind; g_md.k = h->a; g_md.button = button; g_md.x = g_md.x0 = x; g_md.y = y;
+        return 1;
+    }
+    return 0;
+}
+static void mouse_motion(int x, int y) {
+    if (!g_md.on) return;
+    int dx = x - g_md.x, dy = y - g_md.y;
+    if (g_md.kind == HIT_FADER || g_md.kind == HIT_XFADER) {
+        int th, xw; ui_mixer_geom(&th, &xw);
+        float *p; int act;
+        if (g_md.kind == HIT_XFADER) { p = &g_eng.xfade; act = ACT_XFADER; *p += (float)dx / (xw > 20 ? xw : 20); }
+        else {
+            int k = g_md.a / MX_N, ctl = g_md.a % MX_N;
+            p = mixer_ptr(k, ctl); act = mixer_act(k, ctl);
+            *p -= (float)dy / (th > 20 ? th : 20);
+            if (ctl >= MX_HI && dy) g_eng.deck[k].eq_kill[ctl - MX_HI] = 0;
+        }
+        if (*p < 0) *p = 0;
+        if (*p > 1) *p = 1;
+        if (dx || dy) mapping_mouse_moved(act);
+    } else if (g_md.kind == HIT_WAVE) {
+        Deck *d = &g_eng.deck[g_md.k];
+        if (!g_md.touch && abs(x - g_md.x0) >= 4 && d->track) { g_md.touch = 1; deck_jog_touch(d, 1); dx = x - g_md.x0; }
+        if (g_md.touch && dx) {                      /* the song moves with the mouse: left = later */
+            g_md.rest += -dx * ui_wave_spp(g_md.k) / deck_jog_sec_per_tick();
+            int t = (int)g_md.rest; g_md.rest -= t;
+            if (t) { deck_jog_ticks(d, t); g_md.tick_at = g_mnow; }
+        }
+    }
+    g_md.x = x; g_md.y = y;
+}
+static void mouse_release(int button) { if (g_md.on && button == g_md.button) mouse_end(NULL); }
+
+/* A song dragged out of the library window onto a deck (the decks by mouse only). The library
+ * window keeps the mouse while its button is down (SDL's capture), so the deck under the
+ * pointer is found from the desktop position and the deck window's place, size and logical
+ * scaling (high DPI, fullscreen bars). The deck window lights the deck while the song is
+ * over it; letting go there loads it as LOAD_A / LOAD_B do. */
+static int g_test_drop_y = -9999;                     /* tests: hgdeck=Y, the deck window's layout y under the drag */
+static int drop_deck_at_mouse(void) {
+    if (!ui_deck_mouse() || g_ui.settings || g_ui.browser || g_ed.open || g_ui.keymap) return -1;
+    if (g_test_drop_y != -9999) return ui_deck_at(g_test_drop_y);
+    if (!g_deck_win) return -1;
+    int gx, gy, wx, wy, ww, wh;
+    SDL_GetGlobalMouseState(&gx, &gy);
+    SDL_GetWindowPosition(g_deck_win, &wx, &wy); SDL_GetWindowSize(g_deck_win, &ww, &wh);
+    if (gx < wx || gy < wy || gx >= wx + ww || gy >= wy + wh) return -1;
+    SDL_Renderer *r = SDL_GetRenderer(g_deck_win);
+    float lx = (float)(gx - wx), ly = (float)(gy - wy);
+    if (r) SDL_RenderWindowToLogical(r, gx - wx, gy - wy, &lx, &ly);
+    if (lx < 0 || lx >= SCREEN_W) return -1;
+    return ui_deck_at((int)ly);
+}
+void deck_drop_hover(int outside) { int k = outside ? drop_deck_at_mouse() : -1; g_ui.drop_deck = k + 1; }
+int deck_drop_now(void) {
+    int k = g_ui.drop_deck ? drop_deck_at_mouse() : -1;   /* only where it was shown */
+    g_ui.drop_deck = 0;
+    return k;
+}
+static void mouse_watch(double now) {               /* every frame: a release that never came */
+    g_mnow = now;
+    if (g_mlift.k && now >= g_mlift.at) mouse_lift();
+    if (!g_md.on) return;
+    const char *why = !ui_deck_mouse() ? "mouse control switched off" : g_ui.settings ? "Settings opened" : g_ui.browser ? "BROWSE opened"
+                    : g_ed.open ? "the editor opened" : g_ui.keymap ? "the keyboard map opened" : NULL;
+    if (why) mouse_end(why);
+    else if (!g_md.test && !(SDL_GetGlobalMouseState(NULL, NULL) & SDL_BUTTON(g_md.button))) mouse_end("the button is up, its release was not seen");
+}
+
+/* mouse control OFF: BROWSE on the deck window is the controller's (Settings stay mouse-closable) */
+static int browse_mouse_off(void) { return g_ui.browser && !g_ui.settings && !g_set.mouse_decks; }
+static void mouse_press(int x, int y, int button, int clicks) {
+    if (!ui_mouse_ui()) return;
+    mouse_end("a new press");
+    mouse_lift();
+    if (now_seconds() - g_deck_focus_at < FOCUS_CLICK_S) { od2_log("mouse: press at %d,%d ignored (it brought the window to the front)", x, y); return; }
+    g_last_input = now_seconds();
+    if (g_ui.keymap) { if (button == SDL_BUTTON_LEFT) deck_click(x, y); return; }
+    if (browse_mouse_off()) { od2_log("mouse: press at %d,%d ignored (BROWSE, mouse control off)", x, y); return; }
+    UiHit h; int got = ui_hit_at(x, y, &h);
+    if (got && h.kind >= HIT_DECK_BTN && !g_ui.settings && !g_ui.browser && !g_ed.open) { deck_mouse_press(&h, x, y, button, clicks); return; }
+    if (button == SDL_BUTTON_RIGHT) {                /* on a menu page: back (or cancel the wait for a button) */
+        if (g_ui.settings && got && h.kind == HIT_CANCEL) mapping_click(&h);
+        else if (g_ui.settings || g_ui.browser) esc_how("right-click");
+        return;
+    }
+    if (button != SDL_BUTTON_LEFT || !got) return;
+    od2_log("mouse: click %d,%d -> hit %d (%d)%s", x, y, h.kind, h.a, clicks > 1 ? " double" : "");
+    switch (h.kind) {
+    case HIT_LIBRARY: helper_toggle(); return;
+    case HIT_SETTINGS: g_ui.settings = 1; g_ui.sub = 0; return;
+    case HIT_BACK: esc_how("BACK"); return;
+    }
+    if (g_ui.settings) { settings_click(&h); return; }
+    if (g_ui.browser && h.kind == HIT_ROW && h.a >= 0 && h.a < g_lib.n) {
+        g_ui.sel = h.a;
+        if (clicks >= 2 && g_lib.e[h.a].kind != LIB_TRACK) browse_open();   /* double-click: into the folder (or up) */
+    }
+}
+static void mouse_wheel(int dy) {
+    if (!ui_mouse_ui() || !dy || g_ui.keymap || browse_mouse_off()) return;   /* off: the wheel would change what LOAD takes */
+    g_last_input = now_seconds();
+    int up = dy > 0, n = dy > 0 ? dy : -dy;
+    for (int i = 0; i < n; i++) {
+        if (g_ui.settings && g_ui.sub == 1) { if (!g_ui.map_wait && mapping_midi_learning() <= 0) map_sel_step(up ? -3 : 3); }
+        else if (g_ui.settings && g_ui.sub == 3) settings_press(up ? B_UP : B_DOWN);
+        else if (g_ui.settings) {                    /* moves the selection, stopping at the ends */
+            int *sel = g_ui.sub ? &g_ui.sub_sel : &g_ui.set_sel, max = g_ui.sub == 2 ? NAUDIO : g_ui.sub == 4 ? NEFFECTS : NSETTINGS;
+            if (up ? *sel > 0 : *sel < max - 1) *sel += up ? -1 : 1;
+        }
+        else if (g_ui.browser) { g_ui.sel += up ? -3 : 3; if (g_ui.sel < 0) g_ui.sel = 0; if (g_ui.sel >= g_lib.n) g_ui.sel = g_lib.n - 1; }
+    }
+}
+
+/* one key of the deck window (also the tests' key= commands) */
+static void key_event(int down, int sc, SDL_Keycode sym, int mod, int repeat) {
+    if (repeat || sc <= 0 || sc >= SDL_NUM_SCANCODES) return;
+    if (!down) {                                       /* let go of what this key pressed, whatever the screen is now */
+        if (g_key_act[sc]) { int a = g_key_act[sc]; g_key_act[sc] = 0; mapping_act_up(a); }
+        if (g_key_btn[sc]) { int b = g_key_btn[sc] - 1; g_key_btn[sc] = 0; if (g_held[b]) release(b); }
+        return;
+    }
+    g_ui.kb_hints = 1;                                 /* hint bars: show keys */
+    if (g_key_act[sc] || g_key_btn[sc]) return;        /* still down (a KEYUP went elsewhere) */
+    switch (sym) {
+    case SDLK_ESCAPE:                                  /* backs out only, never quits (esc_press); a fresh press, not just after focus came here */
+        if (now_seconds() - g_deck_focus_at >= 1.0) esc_press();
+        else od2_log("main: Esc ignored (deck window focused %.2f s ago)", now_seconds() - g_deck_focus_at);
+        return;
+    case SDLK_F1: if (g_mclr.act) { od2_log("mapping: MIDI clear for %s not confirmed (F1)", mapping_action_key(g_mclr.act)); map_clear_cancel(); }
+        g_ui.keymap = !g_ui.keymap; od2_log("keys: keyboard map %s", g_ui.keymap ? "shown" : "closed"); return;
+    case SDLK_F2: helper_toggle(); return;             /* desktop: the helper window on / off */
+    case SDLK_F3: helper_focus_switch(); return;       /* keyboard focus to the helper window (shows it) */
+    case SDLK_F11:                                     /* desktop: fullscreen on / off */
+        if (g_desktop && g_deck_win)
+            SDL_SetWindowFullscreen(g_deck_win, (SDL_GetWindowFlags(g_deck_win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+        return;
+    case SDLK_f: if (mod & KMOD_CTRL) { helper_focus_search(); return; } break;   /* Ctrl+F: search in the helper window */
+    }
+    int other = mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI), shift = (mod & KMOD_SHIFT) != 0;
+    if (g_ui.keymap) {                                 /* the map takes the keys until it is closed; Enter flips the switch */
+        if ((sym == SDLK_RETURN || sym == SDLK_KP_ENTER) && !other && !shift) hotkeys_toggle("Enter in the keyboard map");
+        return;
+    }
+    int menus = g_ui.settings || g_ed.open, deck = !menus && !g_ui.browser;
+    if (!g_set.kb_hotkeys) {                           /* OFF: nothing on the deck screen (no toast); BROWSE, Settings and the
+                                                        * grid editor only by plain arrows and Enter (and Esc, above) */
+        if (deck || other || shift) return;
+        int b = sym == SDLK_UP ? B_UP : sym == SDLK_DOWN ? B_DOWN : sym == SDLK_LEFT ? B_LEFT : sym == SDLK_RIGHT ? B_RIGHT :
+                sym == SDLK_RETURN || sym == SDLK_KP_ENTER ? B_START : -1;
+        if (b >= 0) { g_key_btn[sc] = b + 1; press(b); }
+        return;
+    }
+    if (!menus && !other && shift && (sc == SDL_SCANCODE_LEFT || sc == SDL_SCANCODE_RIGHT)) {   /* BROWSE too: load */
+        int a = sc == SDL_SCANCODE_LEFT ? ACT_LOAD_A : ACT_LOAD_B;
+        g_key_act[sc] = a; mapping_act_down(a); return;
+    }
+    if (deck) {
+        static int told;
+        if (!told) { told = 1; ui_toast("Keyboard: F1 shows the keys"); }
+        if (other) return;
+        int arrow = sc == SDL_SCANCODE_LEFT || sc == SDL_SCANCODE_RIGHT || sc == SDL_SCANCODE_UP || sc == SDL_SCANCODE_DOWN;
+        for (int i = 0; i < KEY_LAYOUT_N; i++)
+            if (KEY_LAYOUT[i].sc == sc && (!arrow || KEY_LAYOUT[i].shift == shift)) {
+                g_key_act[sc] = KEY_LAYOUT[i].act; mapping_act_down(KEY_LAYOUT[i].act); return;
+            }
+        int b = sc == SDL_SCANCODE_UP ? B_UP : sc == SDL_SCANCODE_DOWN ? B_DOWN : sc == SDL_SCANCODE_LEFT ? B_LEFT :
+                sc == SDL_SCANCODE_RIGHT ? B_RIGHT : sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER ? B_START : -1;
+        if (b >= 0) { g_key_btn[sc] = b + 1; press(b); }   /* the pad map: crossfader, zoom, BROWSE */
+        return;
+    }
+    int b = -1;                                        /* menus and BROWSE: the keys as pad buttons, as before */
+    switch (sym) {
+    case SDLK_a: b = B_Y; break; case SDLK_s: b = B_X; break;
+    case SDLK_k: b = B_B; break; case SDLK_l: b = B_A; break;
+    case SDLK_q: b = B_L1; break; case SDLK_w: b = B_L2; break;
+    case SDLK_o: b = B_R1; break; case SDLK_p: b = B_R2; break;
+    case SDLK_UP: b = B_UP; break; case SDLK_DOWN: b = B_DOWN; break;
+    case SDLK_LEFT: b = B_LEFT; break; case SDLK_RIGHT: b = B_RIGHT; break;
+    case SDLK_RETURN: b = B_START; break; case SDLK_LSHIFT: b = B_SELECT; break;
+    case SDLK_z: b = B_L3; break; case SDLK_m: b = B_R3; break;
+    }
+    if (b >= 0) { g_key_btn[sc] = b + 1; press(b); }
 }
 
 /* Handheld sticks rarely reach full scale (the R36 Ultra tops out near 80 %).
@@ -484,7 +908,29 @@ static void limit_meter(float dt) {
     g_ui.lim_db = fmaxf(r > 0 ? -20 * log10f(1.f - r) : 0, fmaxf(g_ui.lim_db - 8 * dt, 0));
 }
 
+/* hotkeys switched off (any way: Settings, the F1 map): let go of the keys held now (CUE, a crossfader slide) */
+static void hotkeys_watch(void) {
+    static int was = -1;
+    if (was == 1 && !g_set.kb_hotkeys) keys_release_all("hotkeys off");
+    was = g_set.kb_hotkeys;
+}
+
+/* the gamepad went away while the mapping page waited for one of its buttons: the page now
+ * shows the keyboard (map_keys_mode), which has no button learning, so the wait ends */
+static void map_pad_watch(void) {
+    if (g_mclr.act && (SDL_GetTicks() > g_mclr.until || !g_ui.settings || g_ui.sub != 1 || g_ui.sub_sel != g_mclr.act || g_ui.keymap)) {
+        od2_log("mapping: MIDI clear for %s not confirmed", mapping_action_key(g_mclr.act));
+        map_clear_cancel();
+    }
+    if (g_ui.map_wait && map_keys_mode()) {
+        g_ui.map_wait = 0; ui_toast("Gamepad disconnected -- button assignment cancelled");
+        od2_log("mapping: pad assignment cancelled (no gamepad)");
+    }
+}
+
 static void continuous(float dt) {
+    hotkeys_watch();
+    map_pad_watch();
     Uint32 now = SDL_GetTicks();
     float st[4] = { axis(0), axis(1), axis(2), axis(3) };
     if (st[0] != 0 || st[1] != 0 || st[2] != 0 || st[3] != 0) g_last_input = now_seconds();
@@ -547,7 +993,7 @@ static void continuous(float dt) {
             if (g_held[b] && now - g_down_at[b] > 350 && now - g_repeat_at[b] > 120) {
                 g_repeat_at[b] = now;
                 if (b <= B_DOWN) g_ui.set_sel = (g_ui.set_sel + (b == B_UP ? NSETTINGS - 1 : 1)) % NSETTINGS;
-                else if (g_ui.set_sel != SET_FEEDS && g_ui.set_sel != SET_LEDS && g_ui.set_sel != SET_LIMITER && g_ui.set_sel != SET_KEYENG)   /* on / off: once per press */
+                else if (g_ui.set_sel != SET_FEEDS && g_ui.set_sel != SET_LEDS && g_ui.set_sel != SET_LIMITER && g_ui.set_sel != SET_KEYENG && g_ui.set_sel != SET_KBHOT && g_ui.set_sel != SET_MOUSE)   /* on / off: once per press */
                     settings_change(g_ui.set_sel, b == B_LEFT ? -1 : 1);
             }
     } else if (g_ui.browser) {
@@ -798,6 +1244,15 @@ static int env_res(int *w, int *h) {
     return e && sscanf(e, "%dx%d", w, h) == 2;
 }
 
+/* tests: draw a frame off screen, so the mouse finds what is on screen now */
+static void test_layout(void) {
+    if (!g_shot_s) {
+        g_shot_s = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_ABGR8888);
+        g_shot_r = SDL_CreateSoftwareRenderer(g_shot_s);
+        if (ui_init(g_shot_r) != 0) { od2_log("test: ui_init failed"); return; }
+    }
+    ui_draw(g_shot_r);
+}
 static void screenshot(const char *path) {
     if (!g_shot_s) {
         g_shot_s = SDL_CreateRGBSurfaceWithFormat(0, SCREEN_W, SCREEN_H, 32, SDL_PIXELFORMAT_ABGR8888);
@@ -953,6 +1408,7 @@ static void win_clamp_test(void) {
     g_set.win_x = sx; g_set.win_y = sy; g_set.win_w = sw; g_set.win_h = sh;
 }
 
+static SDL_Keycode test_sym(SDL_Scancode sc);
 static void run_cmd(const char *c) {
     Deck *d = NULL;
     if (c[0] == 'A' && c[1] == '.') { d = &g_eng.deck[0]; c += 2; }
@@ -977,6 +1433,7 @@ static void run_cmd(const char *c) {
         else if (IS("jog")) d->jog = (float)v;
         else if (IS("filter")) { d->filter = (float)v; d->fx_amt[0] = v > 0 ? (float)v : 0; d->fx_amt[1] = v < 0 ? (float)-v : 0; }
         else if (IS("vol")) d->volume = (float)v;
+        else if (IS("trim")) d->trim = (float)v;           /* knob 0..1, 0.5 = 0 dB, 0.375 = -6 dB */
         else if (IS("seek")) deck_seek_seconds(d, v);
         else if (IS("jump")) deck_beat_jump(d, (int)v);
         else if (IS("loopx")) deck_loop_scale(d, (float)v);
@@ -1070,6 +1527,16 @@ static void run_cmd(const char *c) {
     else if (!strncmp(c, "learn=", 6)) { if (!strcmp(c + 6, "off")) mapping_midi_learn(-1); else if (!mapping_learn_key(c + 6)) od2_log("test: unknown action %s", c + 6); }   /* learn=off stops */
     else if (IS("mapsave")) mapping_save();
     else if (IS("ratings")) od2_log("ratings: %d loaded, %d matched library tracks (on request)", ratings_count(), ratings_matched());
+    else if (IS("mylist")) {                           /* own ratings of the library's tracks (mylist=N: the first N rated) */
+        int shown = 0, rated = 0;
+        for (int i = 0; i < g_lib.n; i++) {
+            const LibEntry *e = &g_lib.e[i]; int s;
+            if (e->kind != LIB_TRACK || !(s = myrate_get(e->artist, e->title))) continue;
+            rated++;
+            if (shown++ < (v > 0 ? (int)v : 20)) od2_log("mylist: %s - %s: %d", e->artist, e->title, s);
+        }
+        od2_log("mylist: %d own ratings, %d library tracks rated%s", myrate_count(), rated, myrate_writable() ? "" : " (read-only this run)");
+    }
     else if (IS("handles")) od2_log("handles: %ld", plat_handle_count());   /* Windows: open handles (leak checks) */
     else if (IS("realwait")) SDL_Delay((Uint32)(v > 0 && v < 60000 ? v : 0));   /* real time passes (another program changes a file) */
     else if (IS("rlist")) {                            /* log the stars of the first library tracks: rlist=N */
@@ -1147,10 +1614,39 @@ static void run_cmd(const char *c) {
     }
     else if (IS("shot")) screenshot(eq + 1);
     /* helper window: helper=0/1, hview=0/1, hsearch=TEXT, hsize=WxH, hshot=FILE.bmp, hlog,
-     * hkey=NAME (an SDL key name, sent to the helper), htext=TEXT, hclick=XxY, hdbl=XxY, hwheel=N or N@XxY */
+     * hkey=NAME or hkey=shift+NAME (an SDL key name, sent to the helper), htext=TEXT, hclick=XxY, hdbl=XxY, hwheel=N or N@XxY */
     else if (IS("helper")) { if (v && !helper_exists()) helper_open(NULL); helper_show((int)v); }
     else if (IS("hview")) helper_set_view((int)v);
     else if (IS("limiter")) { if (g_set.limiter != !!(int)v) settings_change(SET_LIMITER, 1); }   /* as the Settings row */
+    else if (IS("musicdir")) { char m[1100]; plat_music_dir(m, sizeof m); struct stat st; od2_log("test: music folder (desktop default) %s, %s", m, stat(m, &st) == 0 ? "exists" : "missing"); }
+    else if (IS("hotkeys")) { if (g_set.kb_hotkeys != !!(int)v) settings_change(SET_KBHOT, 1); }   /* as the Settings row */
+    else if (IS("padsim")) g_pad_sim = (int)v;        /* padsim=1: as if a gamepad is connected, 0: none, -1: the real state */
+    else if (IS("mousedecks")) { if (g_set.mouse_decks != !!(int)v) settings_change(SET_MOUSE, 1); }   /* as the Settings row */
+    else if (IS("mclick") || IS("mdbl") || IS("mrclick") || IS("mdown") || IS("mrdown")) {
+        /* a click in the deck window (layout pixels); mdbl: the second click of a double;
+         * mdown / mrdown: pressed and held (mmove=XxY drags, mup lets go) */
+        int x, y, bt = IS("mrclick") || IS("mrdown") ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
+        if (eq && sscanf(eq + 1, "%dx%d", &x, &y) == 2) {
+            test_layout(); mouse_press(x, y, bt, IS("mdbl") ? 2 : 1);
+            if (g_md.on) g_md.test = 1;              /* (the real mouse's buttons are not this one's) */
+            if (!IS("mdown") && !IS("mrdown")) mouse_release(bt);
+        }
+    }
+    else if (IS("mmove")) { int x, y; if (eq && sscanf(eq + 1, "%dx%d", &x, &y) == 2) { test_layout(); mouse_motion(x, y); } }
+    else if (IS("mup")) mouse_release(g_md.button);
+    else if (IS("hgdeck")) g_test_drop_y = eq && strcmp(eq + 1, "none") ? (int)v : -9999;   /* the drag is over the deck window at layout y */
+    else if (IS("mleave")) mouse_end("the mouse left the deck window");
+    else if (IS("mfocuslost")) { keys_release_all("deck window lost focus"); mouse_end("deck window lost focus"); }
+    else if (IS("mstate")) {                         /* what the mouse holds, and the mixer */
+        const Deck *A = &g_eng.deck[0], *B = &g_eng.deck[1];
+        od2_log("mstate: on %d kind %d act %s touch %d held %x/%x | A play %d cue %d sync %d pfl %d loop %d/%g vol %.3f trim %.3f eq %.2f %.2f %.2f pos %.2f hot %.2f %.2f | B play %d sync %d vol %.3f trim %.3f pos %.2f | xf %.3f q %d lift %d",
+                g_md.on, g_md.kind, g_md.act ? mapping_action_key(g_md.act) : "-", g_md.touch, g_ui.mouse_held[0], g_ui.mouse_held[1],
+                A->playing, A->cue_preview != 0, A->sync, g_eng.pfl[0], A->loop_on, A->loop_beats, A->volume, A->trim, A->eq[0], A->eq[1], A->eq[2],
+                deck_seconds(A), A->track ? A->track->hotcue[0] : -9, A->track ? A->track->hotcue[1] : -9,
+                B->playing, B->sync, B->volume, B->trim, deck_seconds(B), g_eng.xfade, g_eng.quantize, g_mlift.k);
+    }
+    else if (IS("mwheel")) { test_layout(); mouse_wheel((int)v); }
+    else if (IS("mfocus")) g_deck_focus_at = now_seconds();   /* the window just came to the front */
     else if (IS("keyengine")) { if (g_set.key_classic != ((int)v == 1)) settings_change(SET_KEYENG, 1); }   /* 0 Rubber Band, 1 CLASSIC, as the Settings row */
     else if (IS("limlog")) {
         float over, g; int dl = engine_limiter_info(1, &over, &g);
@@ -1310,7 +1806,9 @@ static void run_cmd(const char *c) {
         if (!eq) { od2_log("test: %s needs a value", c); return; }
         if (c[1] == 'k') {
             ev.type = SDL_KEYDOWN; ev.key.windowID = id; ev.key.state = SDL_PRESSED;
-            ev.key.keysym.sym = SDL_GetKeyFromName(eq + 1); ev.key.keysym.scancode = SDL_GetScancodeFromKey(ev.key.keysym.sym);
+            const char *kn = eq + 1;
+            if (!strncmp(kn, "shift+", 6)) { ev.key.keysym.mod = KMOD_LSHIFT; kn += 6; }   /* hkey=shift+Left */
+            ev.key.keysym.sym = SDL_GetKeyFromName(kn); ev.key.keysym.scancode = SDL_GetScancodeFromKey(ev.key.keysym.sym);
         } else if (c[1] == 't') {
             ev.type = SDL_TEXTINPUT; ev.text.windowID = id; snprintf(ev.text.text, sizeof ev.text.text, "%s", eq + 1);
         } else if (c[1] == 'w') {
@@ -1362,12 +1860,49 @@ static void run_cmd(const char *c) {
         if ((int)v == 4) for (int i = 0; i < NEFFECTS; i++) { effects_row_value(i, vb, sizeof vb); od2_log("setlog: effects %d %-26s %s", i, effects_row_name(i), vb); }
         else for (int i = 0; i < NSETTINGS; i++) { settings_value(i, vb, sizeof vb); od2_log("setlog: %2d %-32s %s", i, settings_name(i), vb); }
     }
-    else if (IS("uistate")) od2_log("uistate: settings %d sub %d browser %d editor %d map_wait %d learn %d", g_ui.settings, g_ui.sub, g_ui.browser, g_ed.open, g_ui.map_wait, mapping_midi_learning());
+    else if (IS("uistate")) od2_log("uistate: settings %d sub %d browser %d editor %d map_wait %d learn %d sel %d", g_ui.settings, g_ui.sub, g_ui.browser, g_ed.open, g_ui.map_wait, mapping_midi_learning(), g_ui.sel);
+    else if (!strncmp(c, "kd=", 3) || !strncmp(c, "ku=", 3)) {   /* kd=A, kd=shift+Left, ku=Left: a key of the deck window by its name (SDL) */
+        const char *nm = c + 3; int mod = 0;
+        for (;;) {
+            if (!strncmp(nm, "shift+", 6)) { mod |= KMOD_LSHIFT; nm += 6; }
+            else if (!strncmp(nm, "ctrl+", 5)) { mod |= KMOD_LCTRL; nm += 5; }
+            else if (!strncmp(nm, "alt+", 4)) { mod |= KMOD_LALT; nm += 4; }
+            else break;
+        }
+        SDL_Scancode sc = !strcmp(nm, "Comma") ? SDL_SCANCODE_COMMA : SDL_GetScancodeFromName(nm);   /* a comma ends a script command */
+        if (sc == SDL_SCANCODE_UNKNOWN) od2_log("test: unknown key %s", nm);
+        else key_event(c[1] == 'd', sc, test_sym(sc), mod, 0);
+    }
+    else if (IS("kfocus")) keys_release_all("test: focus lost");
+    else if (IS("keylog")) {                           /* what the keyboard tests look at */
+        for (int k = 0; k < 2; k++) {
+            const Deck *d = &g_eng.deck[k];
+            od2_log("keylog: %c play %d preview %d hc %d pos %.3f sync %d loop %d len %g keylock %d hpf %d pfl %d tempo %.4f hc1 %.2f track %s",
+                    'A' + k, d->playing, d->cue_preview, d->hc_preview, deck_seconds(d), d->sync, d->loop_on, d->loop_beats,
+                    d->keylock, d->hpf_lock, g_eng.pfl[k], d->tempo, d->track ? d->track->hotcue[0] : -1, d->track ? d->track->title : "-");
+        }
+        od2_log("keylog: t %.2f hot %d xf %.2f zoom %g quant %d keymap %d browser %d settings %d sub %d editor %d select %d sel %d", g_test_now, g_set.kb_hotkeys, g_eng.xfade, g_ui.zoom,
+                g_eng.quantize, g_ui.keymap, g_ui.browser, g_ui.settings, g_ui.sub, g_ed.open, g_held[B_SELECT], g_ui.sel);
+        od2_log("keylog: quit %d set_sel %d", g_quit, g_ui.set_sel);
+    }
     else if (!strncmp(c, "press=", 6) || !strncmp(c, "release=", 8)) {
         const char *nm = strchr(c, '=') + 1;
         for (int i = 0; i < B_COUNT; i++) if (!strcmp(BNAME[i], nm)) { if (c[0] == 'p') press(i); else release(i); }
     }
     const char *m = deck_message(); if (m) { od2_log("msg: %s", m); ui_toast("%s", m); }
+}
+
+/* tests: a key's keycode as a US keyboard has it (there is no video, so SDL has no keymap) */
+static SDL_Keycode test_sym(SDL_Scancode sc) {
+    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z) return 'a' + (sc - SDL_SCANCODE_A);
+    if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9) return '1' + (sc - SDL_SCANCODE_1);
+    switch (sc) {
+    case SDL_SCANCODE_0: return '0'; case SDL_SCANCODE_RETURN: return SDLK_RETURN; case SDL_SCANCODE_ESCAPE: return SDLK_ESCAPE;
+    case SDL_SCANCODE_BACKSPACE: return SDLK_BACKSPACE; case SDL_SCANCODE_TAB: return SDLK_TAB; case SDL_SCANCODE_SPACE: return ' ';
+    case SDL_SCANCODE_COMMA: return ','; case SDL_SCANCODE_PERIOD: return '.'; case SDL_SCANCODE_SLASH: return '/';
+    case SDL_SCANCODE_SEMICOLON: return ';'; case SDL_SCANCODE_DELETE: return SDLK_DELETE;
+    default: return SDL_SCANCODE_TO_KEYCODE(sc);   /* F keys, arrows, Shift, Home ... */
+    }
 }
 
 static int run_test(void) {
@@ -1377,6 +1912,7 @@ static int run_test(void) {
     engine_open(envi("OD2_RATE", 44100), envi("OD2_BLOCK", 512), 1);
     sampler_init(g_data, g_eng.rate);
     nowplaying_init(g_data);
+    myrate_load(g_data);
     load_settings();
     if (getenv("OD2_SKIN")) { g_set.skin = envi("OD2_SKIN", 0); ui_apply_skin(g_set.skin); }
     mapping_load(g_data);
@@ -1478,12 +2014,16 @@ static int run_test(void) {
         }
         frames_out += blk;
         t += (double)blk / g_eng.rate;
+        hotkeys_watch();
+        map_pad_watch();
+        mouse_watch(t);                               /* as the app's frame loop: a page opened lets the mouse go */
         if (g_fake_on) continuous((float)((double)blk / g_eng.rate));   /* stick tests: run the stick handling */
         apply_pending_cues();                         /* as the app's frame loop does */
         nowplaying_poll(t);
         deck_sync_poll();
         pq_log_poll();
         ratings_poll(t);                              /* the ratings file: its stamp every 5 s */
+        myrate_poll(t);                               /* own ratings: the delayed save */
         save_moved_cues();
         if (t >= next_log) {
             next_log += 1;
@@ -1524,6 +2064,7 @@ static int run_test(void) {
     }
     helper_close();
     nowplaying_close();
+    myrate_close();
     library_close();
     engine_close();
     sampler_close();
@@ -1580,6 +2121,12 @@ int main(int argc, char **argv) {
     od2_log(APP_NAME " %s, a modified decks4all (%s)", OD2_VERSION, g_desktop ? "desktop" : "handheld");
     if (guard) od2_log("%s", guard);
     g_start = now_seconds();
+#if defined(_WIN32)
+    /* title bar and taskbar icon of both windows: the exe's icon (decks4all.rc, resource 1); SDL 2.32
+     * gives its window class no icon unless told which resource to load */
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
+#endif
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
     SDL_SetHint(SDL_HINT_VIDEO_DOUBLE_BUFFER, "1");
@@ -1594,6 +2141,7 @@ int main(int argc, char **argv) {
     if (!audio_ok) g_eng.rate = 44100;
     sampler_init(g_data, g_eng.rate);
     nowplaying_init(g_data);
+    myrate_load(g_data);
     load_settings();
     mapping_load(g_data);
     if (audio_ok && (g_set.out_mode != OUT_STEREO || g_set.out_dev[0] || g_set.cue_dev[0])) audio_apply_routing();
@@ -1625,6 +2173,7 @@ int main(int argc, char **argv) {
         od2_log("window: %s", got == 1 ? "restored" : got == 2 ? "saved place is off-screen -- centred" : "first run, centred");
     }
     SDL_Window *win = SDL_CreateWindow(APP_TITLE, wx, wy, ww, wh, wf);
+    g_deck_win = win;
     if (!win) { od2_log("window: %s", SDL_GetError()); return 1; }
     SDL_Renderer *r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
@@ -1676,8 +2225,23 @@ int main(int argc, char **argv) {
                 if (e.window.event == SDL_WINDOWEVENT_CLOSE) g_quit = 1;
                 if (g_desktop && (e.window.event == SDL_WINDOWEVENT_MOVED || e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) win_store(win);
                 if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) g_deck_focus_at = now_seconds();
-                if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)  /* keys let go elsewhere never send KEYUP here */
-                    for (int b = 0; b < B_COUNT; b++) if (g_kb_held[b]) { g_kb_held[b] = 0; if (g_held[b]) release(b); }
+                if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {   /* keys let go elsewhere never send KEYUP here */
+                    keys_release_all("deck window lost focus");
+                    mouse_end("deck window lost focus");
+                }
+                if (e.window.event == SDL_WINDOWEVENT_LEAVE) mouse_end("the mouse left the deck window");
+                break;
+            case SDL_MOUSEBUTTONDOWN:                  /* logical size: SDL gives layout pixels */
+                if (e.button.windowID == SDL_GetWindowID(win)) mouse_press(e.button.x, e.button.y, e.button.button, e.button.clicks);
+                break;
+            case SDL_MOUSEBUTTONUP:
+                if (e.button.windowID == SDL_GetWindowID(win)) mouse_release(e.button.button);
+                break;
+            case SDL_MOUSEMOTION:
+                if (e.motion.windowID == SDL_GetWindowID(win)) mouse_motion(e.motion.x, e.motion.y);
+                break;
+            case SDL_MOUSEWHEEL:
+                if (e.wheel.windowID == SDL_GetWindowID(win)) mouse_wheel(e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y);
                 break;
             case SDL_JOYBUTTONDOWN:
             case SDL_JOYBUTTONUP: {
@@ -1763,53 +2327,21 @@ int main(int argc, char **argv) {
                 break;
             }
             case SDL_KEYDOWN:
-            case SDL_KEYUP: {
-                if (e.key.repeat) break;
-                if (e.type == SDL_KEYDOWN) g_ui.kb_hints = 1;  /* hint bar: show keys */
-                int b = -1;
-                switch (e.key.keysym.sym) {
-                case SDLK_a: b = B_Y; break; case SDLK_s: b = B_X; break;
-                case SDLK_k: b = B_B; break; case SDLK_l: b = B_A; break;
-                case SDLK_q: b = B_L1; break; case SDLK_w: b = B_L2; break;
-                case SDLK_o: b = B_R1; break; case SDLK_p: b = B_R2; break;
-                case SDLK_UP: b = B_UP; break; case SDLK_DOWN: b = B_DOWN; break;
-                case SDLK_LEFT: b = B_LEFT; break; case SDLK_RIGHT: b = B_RIGHT; break;
-                case SDLK_RETURN: b = B_START; break; case SDLK_LSHIFT: b = B_SELECT; break;
-                case SDLK_z: b = B_L3; break; case SDLK_m: b = B_R3; break;
-                case SDLK_ESCAPE:                      /* backs out only, never quits (esc_press); a fresh press, not just after focus came here */
-                    if (e.type == SDL_KEYDOWN && now_seconds() - g_deck_focus_at >= 1.0) esc_press();
-                    else if (e.type == SDL_KEYDOWN) od2_log("main: Esc ignored (deck window focused %.2f s ago)", now_seconds() - g_deck_focus_at);
-                    break;
-                case SDLK_F2:                          /* desktop: the helper window on / off */
-                    if (e.type == SDL_KEYDOWN) helper_toggle();
-                    break;
-                case SDLK_F3:                          /* keyboard focus to the helper window (shows it) */
-                    if (e.type == SDL_KEYDOWN) helper_focus_switch();
-                    break;
-                case SDLK_f:                           /* Ctrl+F: search in the helper window */
-                    if (e.type == SDL_KEYDOWN && (e.key.keysym.mod & KMOD_CTRL)) helper_focus_search();
-                    break;
-                case SDLK_F11:                         /* desktop: fullscreen on / off */
-                    if (g_desktop && e.type == SDL_KEYDOWN)
-                        SDL_SetWindowFullscreen(win, (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
-                    break;
-                }
-                if (b >= 0) {
-                    if (e.type == SDL_KEYDOWN) { g_kb_held[b] = 1; press(b); }
-                    else if (g_kb_held[b]) { g_kb_held[b] = 0; release(b); }   /* a KEYUP whose press went elsewhere is ignored */
-                }
+            case SDL_KEYUP:
+                key_event(e.type == SDL_KEYDOWN, e.key.keysym.scancode, e.key.keysym.sym, e.key.keysym.mod, e.key.repeat);
                 break;
-            }
             }
         }
         double now = now_seconds();
         float dt = (float)(now - last); last = now;
         if (dt > 0.1f) dt = 0.1f;
+        mouse_watch(now);                              /* a mouse release that never came */
         continuous(dt);
         nowplaying_poll(now);
         deck_sync_poll();
         pq_log_poll();
         ratings_poll(now);                             /* the ratings file: its stamp every 5 s (the lists redraw on ratings_gen()) */
+        myrate_poll(now);                              /* own ratings: the delayed save (writer thread) */
         save_moved_cues();
         if (mapping_midi_poll() > 0) g_last_input = now_seconds();
         bfx_tick(now);                                 /* the channel switch's toast, once it has settled */
@@ -1891,6 +2423,7 @@ int main(int argc, char **argv) {
     /* the helper's place, size, on / off, pin; the deck window's; the SMP_GAIN knob's level; Settings (or a page in it) still open */
     if (helper_settings_changed() | g_win_changed | settings_take_dirty() | g_ui.settings) settings_save();
     nowplaying_close();
+    myrate_close();
     editor_close();
     library_close();
     engine_close();

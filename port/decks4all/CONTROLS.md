@@ -1,4 +1,4 @@
-# Redwave — 1.1.0 (a modified decks4all)
+# Redwave — 1.3.0 (a modified decks4all)
 
 Two decks on one 720x720 screen, XDJ-style. Runs on PortMaster handhelds
 and on Windows, macOS and Linux computers (see *On a computer*).
@@ -20,8 +20,8 @@ in `log.txt` (`screen:` line).
 Opens on BROWSE, in the folder you browsed last (at first: the music
 folder). D-pad picks a track, **Y** loads it to deck A, **B** to deck B.
 **START** closes / reopens the browser. A song that was on air for 15 s
-this session shows greyed; with a ratings file its stars sit left of the
-BPM (see *Song ratings*).
+this session shows greyed; a rated song shows its stars left of the BPM
+(see *Song ratings*).
 
 **Folders:** the browser shows the folder you are in: **UP A FOLDER** first,
 then its folders, then its tracks. **D-pad RIGHT** (or Y / B on a folder)
@@ -66,7 +66,8 @@ Redwave has no hint bar under the decks (decks4all showed the current
 mapping in two lines there): the waveforms use that space. BROWSE, Settings,
 the mapping page and the grid editor still show their button hints at the
 bottom. On a computer those show keyboard keys after you press a key, and
-gamepad buttons after you press a button.
+gamepad buttons after you press a button. The deck screen's keyboard keys are
+on the F1 map (see Keyboard below).
 
 ## Hold SELECT
 | | Deck A | Deck B |
@@ -108,6 +109,12 @@ the older, lighter one, and you can switch while playing),
 60 - 120 up to 130 - 260 BPM: track analysis puts every BPM inside it),
 **Vinyl brake on stop** (OFF / 250 / 500 / 1000 / 2000 ms, see CDJ behaviour),
 **Controller lights** (ON / OFF: the MIDI controller's button lights, see below),
+**Keyboard hotkeys** (ON / OFF, default ON: the deck window's keyboard layout,
+see Keyboard below; OFF when you type in chat during a show),
+**Mouse control on the decks** (ON / OFF, default ON, computers only: the deck
+buttons and the mouse mixer, see *On a computer*; OFF draws no deck buttons,
+gives the waveforms their full height and leaves only the Library and
+Settings icons to the mouse; saved as `mouse_decks`),
 **Send stream feeds (loopMIDI)** (OFF at every start, see below),
 **Sampler volume** (OFF, 5 - 150 % in 5 % steps, default 100 %: the level of
 the sampler pads, changes live; saved as `smp_volume`; a mapped SMP_GAIN knob
@@ -221,7 +228,13 @@ stick moves through the same share of the fader at every pitch range, so
 
 ## Button & MIDI mapping (Settings > Button & MIDI mapping)
 Every deck-screen function is listed with its pad button and MIDI control.
-The default is exactly the layout above.
+The default is exactly the layout above. The list goes deck A, then deck B,
+each in the same order: CUE, PLAY, headphone cue; SYNC, RESET SYNC, tempo
++1 / -1 BPM, tempo fader; beat jump -16, -8, +8, +16; loop on / off, ÷2, x2;
+hot cues 1-8, then delete 1-8; key -1, +1, KEY SYNC; volume, trim, EQ HI / MID
+/ LOW, EQ kills, FX knob; jog wheel, beat grid. Then the sampler, browsing and
+the library, Beat FX, and the rest (crossfader, headphone mix and level, zoom,
+window switch).
 
 | | |
 |--|--|
@@ -231,6 +244,27 @@ The default is exactly the layout above.
 | **Y** | clear that function |
 | first row, A twice | **restore the default mapping** |
 | B | back (saved to `data/mapping.conf`) |
+
+On a computer with no gamepad connected, the second column is **KEYBOARD**
+instead of PAD BUTTON: the deck screen's key for each function, named as
+your keyboard layout prints it (as the F1 map does), or `--`. The plain
+arrows and Enter show what their pad buttons do there, so they follow the
+mapping (by default LEFT / RIGHT crossfader, UP / DOWN zoom, Enter BROWSE;
+some of these functions are hidden rows, see below). The column is for
+reading only: the keyboard keys are fixed. With Keyboard hotkeys OFF the
+keys are dimmed, because then no key works on the deck screen. The keys on
+this page: UP / DOWN choose, Q / O page, **S** MIDI learn, **A** twice
+clears the MIDI control (A is also deck A's CUE key, so the first press only
+asks; another key, another row, a click, leaving the page or 3 s cancels;
+only the MIDI part goes: the pad button stays in `mapping.conf`, unseen),
+K, Enter or Esc back; L on a function row only says the keys are
+fixed, and L twice on the first row restores the default mapping. Plug a
+gamepad in and PAD BUTTON comes back at once, with its button learning; a
+wait for a pad button ends if the gamepad is unplugged. A MIDI controller
+is not a gamepad. **Restore the default mapping** always resets the pad
+buttons (both layers, the layout above) and clears every MIDI control
+except the Beat FX defaults; without a gamepad that also puts the plain
+arrows and Enter back to crossfader, zoom and BROWSE.
 
 Extra functions with no button by default: beat jump -16, headphone cue per
 deck, EQ HI / MID / LOW kill and EQ reset per deck, A_BRAKE / B_BRAKE
@@ -440,11 +474,41 @@ tags next to Mixxx's names, `--overwrite` replaces an existing file). Restart
 Redwave to load it. The music files are never changed; the app only reads
 the file.
 
-## Song ratings (`ratings_file`)
-Stars from 0 to 5 next to each rated song: in BROWSE left of the BPM (from 600
-px wide), and as a RATING column in the library window (stars, votes, sortable).
-Another program writes the ratings, for example a stream bot where viewers
-rate the song on air; Redwave only reads them. Set the file in
+## Song ratings
+Stars next to each rated song: in BROWSE left of the BPM (from 600 px wide),
+and as a RATING column in the library window (sortable).
+
+### Your own stars
+- In the library window, click a star in the RATING column: 1 to 5 stars.
+  Click the same star again to clear it. The click only rates: it doesn't
+  select, load or drag the song.
+- Faint empty stars show on the selected song and under the mouse; the stars
+  under the mouse show what a click would give.
+- **Right-click > Rate** rates the song, or all the marked songs (Ctrl / Shift
+  -click), with 5 to 1 stars or **Clear rating**.
+- Saved in `my_ratings.json` in the data folder a moment after the last click
+  (clicks in a row are one save), and each change is added to
+  `ratings_history.jsonl` once that save worked (with the date, for recaps;
+  see `docs/RECAPS.md`). Songs match by artist and title, as below. A clear is
+  kept in the file as 0 stars with its date.
+- Two Redwaves on one data folder (TEST and SHOW): before saving, Redwave
+  reads the file again if the other one changed it, and keeps the newer change
+  of each song (clears too).
+- If `my_ratings.json` is damaged, it is kept as
+  `my_ratings.json.<date-time>.bad` and your stars start over. If a save fails
+  (a read-only file, a full disk), the old file stays as it was and your stars
+  are kept until the next change or quit tries again; **ratings that never
+  got saved are lost at quit** (the log says so).
+- `ratings_file` can't be `my_ratings.json` (Redwave refuses it and shows no
+  chat ratings).
+
+### A ratings file (`ratings_file`)
+Another program writes these ratings, for example a stream bot where viewers
+rate the song on air; Redwave only reads them, and never writes to that file.
+While a ratings file is set, the RATING column shows its stars and votes
+(clicking them does nothing new), and your own stars are given with
+**Right-click > Rate**, which also shows yours ("yours"); the message then says
+"Your rating: 4 stars". Set the file in
 `settings.conf` (there is no Settings row; empty = off, the default):
 
     ratings_file = C:/path/to/ratings.json
@@ -501,6 +565,59 @@ The file is UTF-8 JSON, one object with one object per song:
   every show starts with the same layout. If that place is no longer on a
   screen (a monitor was unplugged), it opens centred. `--size` and
   fullscreen start as before.
+- **Mouse, setting up:** under the crossfader, the **library** icon shows /
+  hides the library window (as F2) and the **gear** opens Settings. In
+  Settings and its pages, click a row to select it, then click its **<** or
+  **>** to change it (a first click only ever selects, so a click never
+  changes a row you did not pick); click a selected page row (Effects,
+  Mapping, Audio routing, Credits) to open it. The wheel moves the
+  selection. **BACK** / **CLOSE** at the top right, or a right-click
+  anywhere, goes back one step.
+  In BROWSE, click selects and a double-click opens a folder (or the up
+  row). On the mapping page the selected row has three buttons: the pad
+  button (click, then press the button), **MIDI LEARN** (click, then move
+  the control) and **x** to clear it; a click cancels the wait. With no
+  gamepad connected the key is plain text and only **MIDI LEARN** and **x**
+  are buttons (**x** then clears the MIDI control only, at once). The click
+  that brings the window to the front presses nothing.
+- **Mouse, playing:** each deck has a row of buttons (deck A under its
+  header, deck B above its header): **CUE** (hold to listen from the cue),
+  play / pause, **SYNC**, headphones, **-8** / **+8** beats (right-click:
+  16), **÷2**, the loop (**∞** and its length, on / off), **×2**, and hot
+  cues **1-4** (click: set, or jump to it; hold: listen from it, as the
+  pads; right-click: delete). A lit button is filled with the deck colour.
+  The mixer: drag **VOL**, **TRIM**, **HI**, **MID**, **LOW** up and down and
+  the crossfader sideways; they move by how far the mouse moves (a click
+  alone changes nothing), and a double-click puts them back (VOL 100 %, the
+  others to the middle; the crossfader to the centre). VOL and TRIM ignore
+  the double-click while their deck is playing, so a song on air never
+  jumps. (The crossfader curve is not named on the deck screen: Settings >
+  **Crossfader curve** shows its name and shape.) **QUANT** toggles
+  quantize (red: on). Click the overview strip to jump there (outside a loop
+  it ends the loop). Drag a waveform sideways to move through the song (the
+  platter: from 4 px of movement, so a click alone does nothing; it never
+  flings on into a spin). Drag a song out of the library window onto a deck
+  to load it (as LOAD_A / LOAD_B: a playing deck refuses).
+  Letting go anywhere lets go of CUE, a hot cue or a fader; so do leaving
+  the window, switching to another window or opening a page. **Mouse and
+  controller:** after the mouse moved VOL, TRIM, an EQ or the crossfader,
+  the controller's fader or knob for it does nothing until it reaches the
+  value on screen (or passes it), then it takes over: nothing jumps. A
+  message says so the first time, and a small amber mark above the fader or
+  knob (beside the CH line for TRIM when the deck buttons are off; on the
+  crossfader its knob's line turns amber) stays until the controller has
+  taken over.
+  Settings > **Mouse control on the decks** turns all of this off: no deck
+  buttons (the waveforms get their height back), and on the deck screen only
+  the library and gear icons react. The mixer, overview and waveforms ignore
+  the mouse, a song dragged from the library window loads nowhere, and in
+  BROWSE the wheel, clicks and right-click do nothing (the wheel would
+  change the song the controller's LOAD takes). Settings and its pages still
+  work by mouse as above (rows, **<** **>**, wheel, BACK / CLOSE,
+  right-click), so the switch can always be turned back on. A control still
+  waiting for the controller keeps waiting and keeps its mark; turning the
+  switch off says how many (for example "3 controls wait for your
+  controller").
 - **Music:** comes from your Music folder. Drop another folder (or a track
   in it) onto the window to switch, and the app remembers it. You can also
   start it with the folder as the argument.
@@ -518,18 +635,66 @@ The file is UTF-8 JSON, one object with one object per song:
   work by position, like the handheld: right = **A**, bottom = **B**,
   top = **X**, left = **Y**, Back / View / Share = **SELECT**.
   The triggers are L2 / R2.
-- **Keyboard:**
+- **Keyboard:** on the deck screen the keyboard has its own layout, so you can
+  play without a controller. **F1** shows it (F1 or Esc closes it). Deck A is
+  under the left hand, deck B under the right; the keys go by their place on
+  the keyboard, so they sit the same on any layout, and the F1 map names them
+  as your keyboard prints them (below: a US keyboard).
 
-  | Key | Button | Key | Button |
-  |--|--|--|--|
-  | L | A | Q / W | L1 / L2 |
-  | K | B | O / P | R1 / R2 |
-  | S | X | Z / M | L3 / R3 |
-  | A | Y | arrows | D-pad |
-  | Enter | START | Left Shift | SELECT |
-  | F11 | fullscreen | Esc | back (never quits) |
-  | F2 | helper window on / off | F3 | focus to the other window |
-  | Ctrl+F | search in the helper window | | |
+  | Deck A | Deck B | |
+  |--|--|--|
+  | 1 2 3 4 | 7 8 9 0 | hot cues 1-4 (hold on a stopped deck to hear it) |
+  | Q | U | SYNC |
+  | W | I | LOOP on / off |
+  | E / R | O / P | loop ÷2 / x2 |
+  | A | J | CUE (hold to hear it, let go to go back) |
+  | S | K | PLAY / PAUSE |
+  | D | L | headphone cue |
+  | Z X C V | M , . / | beat jump -16, -8, +8, +16 |
+  | 5 | 6 | tempo to 0 |
+  | T | Y | KEY LOCK |
+  | F | H | HPF LOCK |
+  | B | N | crossfader hard A / hard B |
+
+  | Key | |
+  |--|--|
+  | Left / Right | crossfader (hold slides) |
+  | Up / Down | waveform zoom |
+  | Shift + Left / Right | load the selected song to deck A / B (also in BROWSE and the library window; pause the deck first) |
+  | Shift + Up | quantize on / off |
+  | Shift + Down | crossfader to the centre |
+  | Enter | BROWSE |
+  | F1 | the keyboard map |
+  | F2 / F3 | library window on / off / focus to the other window |
+  | Ctrl+F | search in the library window |
+  | F11 | fullscreen |
+  | Esc | back (never quits) |
+
+  With Ctrl, Alt or the Windows key held, the deck keys do nothing; a held key
+  does not repeat. A held CUE or hot cue is always let go with its key, even
+  if a menu opened or Shift changed meanwhile, and every held key is let go
+  when the deck window loses focus. While the F1 map is shown it takes the
+  keys (only F1, Esc, F2, F3, F11 and Ctrl+F work).
+
+  BROWSE, Settings, the mapping page and the grid editor keep the keys they
+  had, shown in their hint bars: arrows choose, L = A (OK / change), K = B
+  (back), S = X, A = Y, Q / W = L1 / L2, O / P = R1 / R2, Z / M = L3 / R3,
+  Enter = START, Left Shift = SELECT (Left Shift + Enter there still quits,
+  as SELECT + START). In BROWSE: A / K load deck A / B, S / L play them,
+  W the grid editor, P Settings.
+
+  **Keyboard hotkeys OFF** (Settings > Keyboard hotkeys, or in the F1 map:
+  Enter or a click on its HOTKEYS switch): no key changes a deck, the mixer
+  or the crossfader. On the deck screen only F1, F2, F3, F11, Ctrl+F and Esc
+  work (Enter does not open BROWSE, no toast). In BROWSE, Settings and the
+  grid editor only the plain arrows, Enter and Esc work, no letters, digits
+  or Shift: BROWSE arrows choose and open folders, Enter closes it; in
+  Settings the arrows choose and change the selected row and Enter goes back;
+  in the grid editor the arrows nudge the grid / BPM and Enter plays or stops
+  its preview. Shift + Enter never quits, and Shift + Left / Right loads
+  nothing, in the library window either (its search, arrows and Enter work as
+  always). Switching off lets go of any key still held. Controllers and
+  gamepads are not affected.
 
   **Esc** only backs out, one step per press: a MIDI learn or button
   assignment that is waiting, a Settings page (mapping, audio routing,
@@ -580,14 +745,18 @@ The file is UTF-8 JSON, one object with one object per song:
   helper's song list, ready to type a search. The pin in its corner keeps it on top. Its place,
   size, on / off and pin are remembered.
   - Columns: artist, title, BPM ("..." while being analysed), key, length,
-    and with a ratings file
-    (see "Song ratings") the stars and the vote count. A narrow window drops
+    and RATING: your own stars (click to rate), or with a ratings file its
+    stars and vote count (see "Song ratings"). A narrow window drops
     the stars first, then key, then length, then BPM. Songs that were on air
     for 15 s this session show greyed. There is no deck A / B column.
   - Mouse: wheel scrolls, click selects, double-click opens a folder or
     the up row. **Ctrl**-click marks more tracks, **Shift**-click marks a
-    range. Loading is done from the controller: LOAD_A / LOAD_B load the
-    selected track (a playing deck is never replaced).
+    range. LOAD_A / LOAD_B (controller) load the selected track, and
+    **right-click > Send to deck A / B** loads the song you right-clicked
+    (also with several marked). A playing deck is never replaced: its item
+    is greyed ("playing"), and a click says to pause it first; a missing
+    file says so. The song menu: Send to deck A, Send to deck B, Rate, Add to
+    crate, and in a crate Remove from crate.
   - **Sorting:** click a column title (ARTIST, TITLE, BPM, KEY, TIME): once
     A-Z / low-high, again Z-A / high-low, a third time back to the folder's
     own order. RATING starts with the best (stars, then votes), then the
@@ -678,13 +847,24 @@ repeat).
   as it appears. Nothing else is affected.
 - Turning it OFF (or quitting) first sends "nothing on air": BPM 0, deck 0,
   and both decks stopped on the HUD.
-- On air = the loudest playing deck with its channel fader at least 10 %
-  up (the crossfader is not counted, as in the Mixxx scripts).
+- On air (RedWave BPM) = the loudest audible deck, by the same rule as
+  `nowplaying.json`: channel fader squared x crossfader x trim. A deck counts
+  only while it plays with its fader at least 10 % up and neither the
+  crossfader nor the trim nearly shut. The deck on air stays until the other
+  one has been at least 3 dB louder for 1 s (a trim swap or a crossfade moves it
+  within about a second; a preview of the waiting song with its trim lower does
+  not). Nothing audible = 0. When the deck on air stops (pause, cue tap) it
+  stays on air for up to 4 s, unless a new track is loaded on it or the other
+  deck has been 3 dB louder than it was for 1 s; a deck that keeps playing but
+  is turned down (fader, crossfader, trim) gets no such wait. The BPM is the
+  on-air deck's (when none is on air, the loudest playing deck that is heard
+  at all).
+- The lights port uses the same deck on air, once it has held for 1.5 s.
 - In the table, each port is named by its default name.
 
 | Port (loopMIDI) | Channel | Message | Meaning |
 |---|---|---|---|
-| RedWave BPM | 1 | CC20 / CC52 | BPM x 10 as 14 bits (MSB, then LSB), the loudest playing deck; 0 = nothing playing |
+| RedWave BPM | 1 | CC20 / CC52 | BPM x 10 as 14 bits (MSB, then LSB), the deck on air (else the loudest playing deck heard); 0 = nothing playing |
 | RedWave BPM | 1 | CC22 / CC54 | length of the track on air in whole seconds, 14 bits (MSB, then LSB) |
 | RedWave BPM | 1 | CC21 | deck on air: 1 = A, 2 = B, 0 = none (sent last: it commits the pair) |
 | RedWave Samplers | 1 | note on 1-64 | a sampler pad starts (velocity 127; 0 when it stops): bank 1 pads 1-16 = notes 1-16, bank 2 = 17-32, bank 3 = 33-48, bank 4 = 49-64 |
@@ -693,7 +873,7 @@ repeat).
 | RedWave HUD | 1 = A, 2 = B | CC5 | trim, 64 = 0 dB |
 | RedWave HUD | 1 = A, 2 = B | CC6 | play: 127 playing, 0 stopped |
 | RedWave Lights | 1 | note 36 on, then off | a beat of the deck on air |
-| RedWave Lights | 1 | note 37 on, then off | a new song: a deck has been on air for 1.5 s |
+| RedWave Lights | 1 | note 37 on, then off | a new song: a deck has been on air (as on RedWave BPM) for 1.5 s |
 | RedWave Lights | 1 | CC21 | deck on air (after those 1.5 s): 1 = A, 2 = B, 0 = none |
 
 ## Performance notes

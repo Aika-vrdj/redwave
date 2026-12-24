@@ -25,7 +25,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 
-#define OD2_VERSION "1.1.0"
+#define OD2_VERSION "1.3.0"
 #define APP_NAME "Redwave"            /* the name people see; data folder, exe and OD2_ names stay decks4all */
 #ifdef RW_TEST_BUILD                     /* test builds (-DRW_TEST_BUILD): window titles say so */
 #define APP_TITLE APP_NAME " TEST"
@@ -684,7 +684,7 @@ const char *mapping_action_key(int act);                  /* its mapping.conf na
 int         action_hidden(int act);                       /* left out of the mapping menu (still works when mapped) */
 int         mapping_menu_rows(void);                      /* mapping menu: row 0 = restore defaults, then the shown actions */
 int         mapping_menu_act(int row);                    /* row -> action (0 for row 0) */
-int         mapping_menu_row(int act);                    /* action -> row (a hidden one: the row of the next shown one) */
+int         mapping_menu_row(int act);                    /* action -> row (a hidden one: the row of the shown one before it in the menu order) */
 void        mapping_defaults(void);
 void        mapping_load(const char *data_dir);
 void        mapping_save(void);
@@ -701,6 +701,21 @@ int         mapping_midi_learning(void);
 void        midi_bind_text(const MidiBind *m, char *b, size_t n);
 void        mapping_midi_inject(const uint8_t *b, int n);     /* tests */
 int         mapping_run_action(const char *key, int value);  /* tests: by mapping.conf key, 0 if unknown */
+void        mapping_act_down(int act);                    /* the deck window's keyboard: an action pressed ... */
+void        mapping_act_up(int act);                      /* ... and let go (CUE / hot cue hold) */
+void        mapping_mouse_moved(int act);                 /* the mouse moved this fader / knob: its MIDI control picks up (soft takeover) */
+int         mapping_pickup_waiting(int act);              /* 1: this control's MIDI waits for the pickup (marked on screen) */
+int         mapping_pickup_count(void);                   /* how many wait */
+int         map_keys_mode(void);                          /* main.c: the mapping page shows keyboard keys (a computer, no gamepad) */
+double      deck_jog_sec_per_tick(void);                  /* a platter tick, in song seconds (engine.c) */
+void        deck_drop_hover(int outside);                 /* a song dragged out of the library window: show the deck under it */
+int         deck_drop_now(void);                          /* ... let go: that deck (0 / 1), -1 none; ends the highlight */
+int         ui_deck_at(int y);                            /* the deck screen: deck 0 / 1 at layout y, -1 the mixer */
+/* The deck window's keyboard layout (main.c), by physical key (SDL scancode), fixed:
+ * shift = 1 only with Shift (the arrows), 0 with or without it. cap: the F1 map's caption. */
+typedef struct { int sc, shift, act; const char *cap; } KeyBind;
+extern const KeyBind KEY_LAYOUT[];
+extern const int     KEY_LAYOUT_N;
 int         mapping_learn_key(const char *key);               /* tests: MIDI learn by key */
 
 /* ---- controller lights: MIDI output (midiout.c, main thread) -------------- */
@@ -737,8 +752,14 @@ uint64_t sampler_playing_mask(void);                      /* bit bank*16+slot: s
 void nowplaying_init(const char *data_dir);
 void nowplaying_poll(double now);                         /* every frame */
 void nowplaying_close(void);
+void json_str(FILE *f, const char *s);                    /* a JSON string (valid UTF-8, escaped) or null */
 int  nowplaying_was_played(const char *path);             /* went ON AIR this session */
 int  nowplaying_played_count(void);
+/* How loud deck k is on the master, the same rule for nowplaying.json and the stream feeds:
+ * fader^2 x crossfader gain x TRIM gain (all amplitude gains, as the engine applies them);
+ * -1 when it does not count as audible (stopped, fader < 10 %, crossfader or TRIM nearly shut). */
+float deck_air_level(int k);
+#define AIR_SWITCH_RATIO 1.41f                     /* the other deck must be this much louder (x1.41 in amplitude = 3 dB) to take over */
 
 /* ---- UI (ui.c) --------------------------------------------------------- */
 typedef struct {
@@ -747,6 +768,10 @@ typedef struct {
     int   scroll;
     int   select_held;
     int   kb_hints;               /* hint bar shows keyboard keys (last input was the keyboard) */
+    int   keymap;                 /* F1: the keyboard map is shown over the deck window */
+    int   keymap_btn[4];          /* its HOTKEYS ON / OFF switch: x, y, w, h (layout pixels), for a click */
+    int   mouse_held[2];          /* deck buttons held by the mouse: bit 1 << DB_... */
+    int   drop_deck;              /* a song dragged out of the library window is over deck drop_deck - 1 (0: none) */
     int   reanalyse;              /* the BPM range changed: re-analyse when Settings closes */
     int   fx_lock[2][2];          /* [deck][0 up, 1 down] stick FX locked (stick + SELECT) */
     float fx_lock_val[2][2];      /* the locked amounts, 0..1 */
@@ -809,22 +834,29 @@ typedef struct {
                                    * the SMP_GAIN knob 0..200; settings.conf smp_volume, missing = 100 */
     int limiter;                  /* Redwave: limiter, master and headphones; settings.conf limiter, missing = 1 (on) */
     int key_classic;              /* Redwave: settings.conf key_engine = rubberband (0, also when missing) / classic (1) */
+    int kb_hotkeys;               /* Redwave: the deck window's keyboard hotkeys; settings.conf kb_hotkeys, missing = 1 (on).
+                                   * 0: no key acts on a deck, the mixer or the crossfader (main.c key_event) */
+    int mouse_decks;              /* Redwave 1.3: the deck window's buttons and mixer take the mouse (desktop);
+                                   * settings.conf mouse_decks, missing = 1 (on). 0: no deck buttons, full-height
+                                   * waveforms, only the Library and Settings icons take a click */
 } Settings;
 extern Settings g_set;
-#define NSETTINGS 23
+#define NSETTINGS 25
 #define SET_PLAYQ 10
 #define SET_BRAKE 11
 #define SET_LEDS 12
-#define SET_BPM_RANGE 13
-#define SET_KEYNOTE 14
-#define SET_FEEDS 15                   /* Redwave: Send stream feeds (loopMIDI) */
-#define SET_SMPVOL 16                  /* Redwave: Sampler volume */
-#define SET_LIMITER 17                 /* Redwave: Limiter */
-#define SET_KEYENG 18                  /* Redwave: Key engine */
-#define SET_EFFECTS 19
-#define SET_MAPPING 20
-#define SET_AUDIO 21
-#define SET_CREDITS 22                 /* sub-pages: g_ui.sub 1 mapping, 2 audio, 3 credits, 4 effects */
+#define SET_KBHOT 13                   /* Redwave: Keyboard hotkeys */
+#define SET_MOUSE 14                   /* Redwave 1.3: Mouse control on the decks */
+#define SET_BPM_RANGE 15
+#define SET_KEYNOTE 16
+#define SET_FEEDS 17                   /* Redwave: Send stream feeds (loopMIDI) */
+#define SET_SMPVOL 18                  /* Redwave: Sampler volume */
+#define SET_LIMITER 19                 /* Redwave: Limiter */
+#define SET_KEYENG 20                  /* Redwave: Key engine */
+#define SET_EFFECTS 21
+#define SET_MAPPING 22
+#define SET_AUDIO 23
+#define SET_CREDITS 24                 /* sub-pages: g_ui.sub 1 mapping, 2 audio, 3 credits, 4 effects */
 const char *settings_name(int i);
 void        settings_value(int i, char *buf, size_t n);
 void        settings_change(int i, int dir);
@@ -865,12 +897,40 @@ float ui_text_w(int bold, int px, const char *s);
 void  ui_text_fit(int bold, int px, float x, float y, float maxw, UiCol c, const char *s);
 void  ui_text_flush(void);
 float ui_stars(float x, float y, float h, int halves, UiCol off);   /* five rating stars, halves 0..10 gold; returns the width */
+float ui_stars_col(float x, float y, float h, int halves, UiCol on, UiCol off);   /* the same in other colours (a preview) */
 float ui_stars_w(float h);
 int   ui_skin_gen(void);                                 /* bumps when the skin changes */
 void ui_draw(SDL_Renderer *r);
 void ui_toast(const char *fmt, ...);
+/* The deck window's mouse (desktop only): each frame ui_draw() records what it drew
+ * that a click can reach; main.c asks what is under the pointer. Later entries lie
+ * on top. Coordinates are layout pixels (SDL maps the window's to them). */
+enum {
+    HIT_NONE, HIT_LIBRARY, HIT_SETTINGS, HIT_BACK,
+    HIT_ROW,          /* a settings / audio / effects row (a = row), mapping row (a = shown row), BROWSE row (a = entry) */
+    HIT_DEC, HIT_INC, /* the < > of the selected row (a = row) */
+    HIT_MAP_PAD, HIT_MAP_MIDI, HIT_MAP_CLEAR,   /* the selected mapping row's buttons (a = action) */
+    HIT_CANCEL,       /* the "press a button / move a control" box: any click cancels */
+    /* the decks by mouse (Settings > Mouse control on the decks) */
+    HIT_DECK_BTN,     /* a deck button (a = deck * DB_N + DB_...) */
+    HIT_FADER,        /* a mixer fader or knob (a = deck * MX_N + MX_...) */
+    HIT_XFADER, HIT_QUANT,
+    HIT_OVERVIEW,     /* the whole-track strip (a = deck): a click jumps there */
+    HIT_WAVE,         /* the waveform (a = deck): a drag scrubs it */
+};
+enum { DB_CUE, DB_PLAY, DB_SYNC, DB_PFL, DB_JB8, DB_JF8, DB_LHALF, DB_LOOP, DB_LX2, DB_HOT1, DB_HOT2, DB_HOT3, DB_HOT4, DB_N };
+enum { MX_VOL, MX_TRIM, MX_HI, MX_MID, MX_LOW, MX_N };
+int    ui_deck_mouse(void);                 /* the deck buttons and mouse mixer are drawn (desktop, the switch on) */
+double ui_overview_seconds(int k, int x);   /* the song time under x on deck k's overview, -1 none */
+double ui_wave_spp(int k);                  /* deck k's waveform: song seconds per layout pixel */
+void   ui_mixer_geom(int *fader_h, int *xf_w);   /* fader travel and crossfader width, layout pixels */
+typedef struct { int kind, a, x, y, w, h; } UiHit;
+int  ui_hit_at(int x, int y, UiHit *out);   /* 0 nothing there */
+int  ui_mouse_ui(void);                     /* the mouse buttons are drawn (desktop) */
+const char *ui_btn(int b);              /* a button's name as the user presses it: key (keyboard) or pad button */
 void ui_apply_skin(int skin);
 #define NSKINS 10
+#define SKIN_REDWAVE 7                  /* the default skin when settings.conf has no skin line (new users) */
 extern const char *SKIN_NAMES[NSKINS];
 
 /* ---- browsing the shared selection g_ui.sel (main.c) --------------------- */
@@ -941,7 +1001,7 @@ int   songs_count(void);
 /* song ratings (ratings.c): settings.conf ratings_file, a JSON file another program writes
  * (see CONTROLS.md); read-only. Main thread only: loaded and reloaded by ratings_poll()
  * (the file's stamp every 5 s), looked up by the library list and the helper window. */
-typedef struct { float avg; int votes, certified, halves; } Rating;   /* halves: avg in half stars 0..10, 0 when no votes */
+typedef struct { float avg; int votes, certified, halves, mine; } Rating;   /* halves: avg in half stars 0..10, 0 when no votes; mine: own rating */
 void  ratings_set_file(const char *path);         /* "" = off */
 int   ratings_poll(double now);                   /* 1 if the table changed */
 int   ratings_on(void);
@@ -949,6 +1009,16 @@ int   ratings_gen(void);                          /* bumped whenever the table c
 int   ratings_count(void);
 int   ratings_find(const char *artist, const char *title, Rating *out);   /* 1 if the song has an entry */
 int   ratings_matched(void);                      /* library tracks (g_lib) that have an entry */
+/* own ratings (ratings.c): <data>/my_ratings.json and ratings_history.jsonl, written by Redwave;
+ * main thread only. Never mixed with the ratings file above. */
+void  myrate_load(const char *data_dir);          /* at start; a damaged file is kept as .bad */
+void  myrate_close(void);                         /* at quit: retries a save that failed */
+int   myrate_get(const char *artist, const char *title);   /* 1..5, 0 none */
+int   myrate_set(const char *const *artist, const char *const *title, int n, int stars, int *changed);   /* 0 clears; -1 own ratings off; saved by myrate_poll */
+void  myrate_poll(double now);                    /* main loop: the delayed save (a writer thread), and its result */
+int   myrate_count(void);
+int   myrate_writable(void);                      /* 0: the file could not be read this run (never replaced) */
+int   rating_shown(const char *artist, const char *title, Rating *out);   /* the RATING column: the file's stars, else own */
 void  keys_import_load(const char *data_dir);     /* <data>/keys_imported.tsv (tools/import_mixxx_keys.py) */
 int   keys_import_get(const char *path);          /* any thread after the load; 0 if none */
 int   keys_import_count(void);

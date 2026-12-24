@@ -22,6 +22,13 @@
  *   LOAD_* actions; while the helper is on screen those step through the
  *   rows as shown (search and sort). Ctrl / Shift-click mark more rows for
  *   dragging, the menu and Delete.
+ * - Ratings: the RATING column shows the ratings file's stars when settings.conf
+ *   sets ratings_file (a stream bot's votes; read-only, as before), else the
+ *   user's own (ratings.c, my_ratings.json). Own stars: a click on a star of a row
+ *   gives 1-5, on the same star again clears it; it never selects, loads or drags.
+ *   Faint empty stars show on the selected row and under the mouse, so the column
+ *   is found without clutter. Right-click > Rate does it for the marked rows too,
+ *   and is the only way to give own stars while a ratings file is shown.
  * - Closing it only hides it (F2 / HELPER_TOGGLE bring it back). Its place,
  *   size, on / off, pin, source, sort and sidebar live in settings.conf.
  * - Keys, text, mouse and drop events with its window ID are handled here and
@@ -85,14 +92,17 @@ typedef struct { int set, active, rows, in_view; char name[CRATE_NAME_MAX + 8]; 
 static SrcSeen g_side_seen, g_dd_seen;
 static struct { int mode, crate, all; char buf[CRATE_NAME_MAX + 8]; } g_edit;   /* mode 1 new, 2 rename; all: the old name is selected */
 enum { MENU_TRACK = 1, MENU_CRATE };
-static struct { int open, kind, crate, x, y, w, n, hover, sub, sx, sy, sw, srows, sscroll, shover; } g_menu;
+static struct { int open, kind, crate, x, y, w, n, hover, sub, sx, sy, sw, srows, sscroll, shover, row, gen; } g_menu;
+/* the song menu's items, top to bottom (Remove only in a crate) */
+enum { MI_SEND_A, MI_SEND_B, MI_RATE, MI_CRATE, MI_REMOVE };
 static struct { int open, crate; } g_ask;
-static struct { int pressed, dragging, resizing, x0, y0, x, y, entry, collapse, hover, w0; } g_drag = { .collapse = -1, .hover = -1 };
+static struct { int pressed, dragging, resizing, x0, y0, x, y, entry, collapse, hover, w0, gen; } g_drag = { .collapse = -1, .hover = -1 };
 static char   g_toast[200];
 static Uint32 g_toast_until;
 static struct { char crate[CRATE_NAME_MAX + 8]; CrateItem *it; int *pos, n; } g_undo;
 static char **g_drops; static int g_ndrops, g_drops_cap;
 static int g_test_mx = -1, g_test_my = -1;
+static int g_hover = -1, g_hover_star;   /* own ratings: the song row under the mouse (g_lib.e index), the star 1..5 there */
 
 /* layout of the last size, for drawing and hit tests */
 typedef struct { int x, y, w, h; } Box;
@@ -201,7 +211,6 @@ static int cmp_rows(const void *a, const void *b) {
 static void sort_rows(void) {
     g_sort_col = g_set.helper_sort; g_sort_desc = g_set.helper_sort_desc;
     g_rows_rgen = ratings_gen();
-    if (g_sort_col == SORT_RATING && !ratings_on()) return;   /* no ratings file: as listed */
     if (g_sort_col <= SORT_NONE || g_sort_col >= NSORT) return;
     int first = 0;
     while (first < g_nrows && g_lib.e[g_rows[first]].kind != LIB_TRACK) first++;
@@ -214,7 +223,7 @@ static void sort_rows(void) {
         }
         for (int r = first; r < g_nrows; r++) {
             int i = g_rows[r]; Rating rt;
-            if (ratings_find(g_lib.e[i].artist, g_lib.e[i].title, &rt)) { g_rk[i].avg = rt.avg; g_rk[i].votes = rt.votes; }
+            if (rating_shown(g_lib.e[i].artist, g_lib.e[i].title, &rt)) { g_rk[i].avg = rt.avg; g_rk[i].votes = rt.votes; }
             else { g_rk[i].avg = 0; g_rk[i].votes = 0; }
         }
     }
@@ -934,9 +943,9 @@ static void layout(int W, int H) {
         L.dd_rows = rows;
     }
     /* songs: columns from the right; when narrow KEY goes first, then TIME, then BPM */
-    /* RATING (ratings_file set) goes first of all, and needs more room for the names */
+    /* RATING goes first of all, and needs more room for the names */
     const int left = L.x0 + 14, right = W - 14, tw = 40, kw = 36, bw = 48, rw = RATE_W, gap = 10, need = 150;
-    L.show_bpm = L.show_key = L.show_time = 1; L.show_rate = ratings_on();
+    L.show_bpm = L.show_key = L.show_time = L.show_rate = 1;
     for (;;) {
         int used = (L.show_time ? tw + gap : 0) + (L.show_key ? kw + gap : 0) + (L.show_bpm ? bw + gap : 0) + (L.show_rate ? rw + gap : 0);
         if (right - used - left >= need + (L.show_rate ? 40 : 0) || !L.show_bpm) break;
@@ -1265,12 +1274,19 @@ static void draw_songs(void) {
         }
         if (L.show_time && e->duration > 0) { fmt_len(b, sizeof b, e->duration); rtext(0, 13, L.time_r, ty + 2, dim, b); }
         Rating rt;
-        if (L.show_rate && ratings_find(e->artist, e->title, &rt) && rt.votes > 0) {   /* unrated: blank */
-            float w = ui_stars(L.rate_x, y + (ROW_H - STAR_H) / 2 - 1, STAR_H, rt.halves, sel ? dim : line);
+        int sy = y + (ROW_H - STAR_H) / 2 - 1, own = L.show_rate && !ratings_on();
+        if (own && i == g_hover && g_hover_star > 0) {    /* what a click there gives: those stars, or none (the same star clears) */
+            int cur = myrate_get(e->artist, e->title);
+            ui_stars_col(L.rate_x, sy, STAR_H, cur == g_hover_star ? 0 : 2 * g_hover_star, dim, line);
+        } else if (L.show_rate && rating_shown(e->artist, e->title, &rt) && rt.votes > 0) {
+            float w = ui_stars(L.rate_x, sy, STAR_H, rt.halves, sel ? dim : line);
             if (rt.certified) ui_fill(L.rate_x + 1, y + (ROW_H + STAR_H) / 2 + 1, (int)w - 2, 1, (UiCol){ 245, 184, 46, 255 });   /* certified: a thin gold line */
-            snprintf(b, sizeof b, "%d", rt.votes > 999 ? 999 : rt.votes);
-            ui_text(0, 13, L.rate_x + w + 5, ty + 2, faint, b);
-        }
+            if (!rt.mine) {                               /* votes: the ratings file's */
+                snprintf(b, sizeof b, "%d", rt.votes > 999 ? 999 : rt.votes);
+                ui_text(0, 13, L.rate_x + w + 5, ty + 2, faint, b);
+            }
+        } else if (own && (sel || i == g_hover)) ui_stars(L.rate_x, sy, STAR_H, 0, line);   /* unrated: faint empty stars to click */
+        /* (a ratings file shown: unrated stays blank, as before) */
     }
     if (g_lib.mu) SDL_UnlockMutex(g_lib.mu);
     if (g_nrows > rows) {                              /* scrollbar */
@@ -1309,8 +1325,13 @@ static void draw_dropdown(void) {
 /* the right-click menu, and its crate list */
 static const char *menu_item(int k) {
     if (g_menu.kind == MENU_CRATE) return k == 0 ? "Rename" : "Delete";
-    return k == 0 ? "Add to crate" : "Remove from crate";
+    return k == MI_SEND_A ? "Send to deck A" : k == MI_SEND_B ? "Send to deck B" : k == MI_RATE ? "Rate"
+         : k == MI_CRATE ? "Add to crate" : "Remove from crate";
 }
+/* a send item is greyed while its deck plays (a click still says why) */
+static int send_off(int k) { return (k == MI_SEND_A || k == MI_SEND_B) && g_eng.deck[k - MI_SEND_A].playing; }
+#define RATE_ROWS 6                                   /* the Rate menu: 5 .. 1 stars, Clear */
+static int picked_own(void);
 static void draw_menu(void) {
     if (!g_menu.open) return;
     UiCol panel = C_(UC_PANEL), text = C_(UC_TEXT), dim = C_(UC_DIM), faint = C_(UC_FAINT);
@@ -1320,13 +1341,29 @@ static void draw_menu(void) {
     ui_frame(g_menu.x, g_menu.y, g_menu.w, h, dim);
     for (int k = 0; k < g_menu.n; k++) {
         int y = g_menu.y + 2 + k * SRC_H;
-        int hl = g_menu.hover == k || (k == 0 && g_menu.kind == MENU_TRACK && g_menu.sub);
+        int tr = g_menu.kind == MENU_TRACK;
+        int hl = g_menu.hover == k || (tr && ((k == MI_CRATE && g_menu.sub == 1) || (k == MI_RATE && g_menu.sub == 2)));
         if (hl) ui_fill(g_menu.x + 1, y, g_menu.w - 2, SRC_H - 1, C_(UC_SEL));
-        int dis = g_menu.kind == MENU_TRACK && k == 0 && crates_count() == 0;
-        ui_text(0, 13, g_menu.x + 10, y + 4, dis ? faint : k == 1 && g_menu.kind == MENU_CRATE ? C_(UC_CUE) : text, menu_item(k));
-        if (g_menu.kind == MENU_TRACK && k == 0) tri_right(g_menu.x + g_menu.w - 14, y + SRC_H / 2, 5, dis ? faint : dim);
+        int dis = tr && ((k == MI_CRATE && crates_count() == 0) || send_off(k));
+        ui_text(0, 13, g_menu.x + 10, y + 4, dis ? faint : k == 1 && !tr ? C_(UC_CUE) : text, menu_item(k));
+        if (tr && send_off(k)) rtext(0, 13, g_menu.x + g_menu.w - 8, y + 4, faint, "playing");
+        if (tr && (k == MI_RATE || k == MI_CRATE)) tri_right(g_menu.x + g_menu.w - 14, y + SRC_H / 2, 5, dis ? faint : dim);
+        if (tr && k == MI_SEND_B) ui_fill(g_menu.x + 6, y + SRC_H - 1, g_menu.w - 12, 1, faint);   /* decks | the rest */
     }
-    if (g_menu.kind == MENU_TRACK && g_menu.sub) {
+    if (g_menu.kind == MENU_TRACK && g_menu.sub == 2) {   /* Rate: own stars, for the marked rows or the one */
+        int sh = RATE_ROWS * SRC_H + 4, cur = picked_own();
+        ui_fill(g_menu.sx + 3, g_menu.sy + 3, g_menu.sw, sh, C_(UC_BG));
+        ui_fill(g_menu.sx, g_menu.sy, g_menu.sw, sh, panel);
+        ui_frame(g_menu.sx, g_menu.sy, g_menu.sw, sh, dim);
+        for (int r = 0; r < RATE_ROWS; r++) {
+            int y = g_menu.sy + 2 + r * SRC_H, s = RATE_ROWS - 1 - r;   /* 5, 4, .. 1, then 0 = clear */
+            if (g_menu.shover == r) ui_fill(g_menu.sx + 1, y, g_menu.sw - 2, SRC_H - 1, C_(UC_SEL));
+            if (s > 0) ui_stars(g_menu.sx + 10, y + (SRC_H - STAR_H) / 2 - 1, STAR_H, 2 * s, C_(UC_LINE));
+            else ui_text(0, 13, g_menu.sx + 10, y + 4, cur > 0 ? text : faint, "Clear rating");
+            if (cur == s && s > 0) rtext(0, 13, g_menu.sx + g_menu.sw - 8, y + 4, dim, "yours");
+        }
+    }
+    if (g_menu.kind == MENU_TRACK && g_menu.sub == 1) {
         int n = crates_count(), sh = (n ? g_menu.srows : 1) * SRC_H + 4;
         ui_fill(g_menu.sx + 3, g_menu.sy + 3, g_menu.sw, sh, C_(UC_BG));
         ui_fill(g_menu.sx, g_menu.sy, g_menu.sw, sh, panel);
@@ -1475,7 +1512,7 @@ static uint64_t signature(int W, int H) {
     MIX(g_ui.sel); MIX(g_lib.n); MIX((uintptr_t)g_lib.e); MIX(g_lib.gen); MIX(atomic_load(&g_lib.done)); MIX(g_view);
     MIX(ui_skin_gen()); MIX(nowplaying_played_count()); MIX(g_top); MIX(g_focus); MIX(g_scroll); MIX(W); MIX(H);
     MIX(g_ver); MIX(crates_count()); MIX(g_toast[0] != 0); MIX(source_pending()); MIX(g_lib.infos);
-    for (int k = 0; k < 2; k++) { MIX((uintptr_t)g_eng.deck[k].track); MIX(g_eng.deck[k].load_seq); MIX(deck_key_effective(&g_eng.deck[k])); }
+    for (int k = 0; k < 2; k++) { MIX((uintptr_t)g_eng.deck[k].track); MIX(g_eng.deck[k].load_seq); MIX(deck_key_effective(&g_eng.deck[k])); MIX(g_eng.deck[k].playing); }
     MIX(atomic_load(&g_lib.notes)); MIX(g_set.key_notation);
     for (const char *p = g_filter; *p; p++) MIX(*p);
     if (g_view == 1) { MIX(g_smp_bank); MIX(atomic_load(&g_smp_loaded)); MIX(sampler_ready()); MIX(sampler_playing_mask()); }
@@ -1513,7 +1550,8 @@ static void menu_close(void) { if (g_menu.open) { g_menu.open = 0; touch(); } }
 static void menu_open(int kind, int x, int y, int crate) {
     memset(&g_menu, 0, sizeof g_menu);
     g_menu.open = 1; g_menu.kind = kind; g_menu.crate = crate; g_menu.hover = -1; g_menu.shover = -1;
-    g_menu.n = kind == MENU_TRACK ? (open_crate() >= 0 ? 2 : 1) : 2;
+    g_menu.n = kind == MENU_TRACK ? (open_crate() >= 0 ? MI_REMOVE + 1 : MI_REMOVE) : 2;
+    g_menu.row = -1; g_menu.gen = g_lib.gen;
     g_menu.w = kind == MENU_TRACK ? 170 : 120;
     int h = g_menu.n * SRC_H + 4;
     g_menu.x = x + g_menu.w > L.W - 4 ? L.W - 4 - g_menu.w : x;
@@ -1522,19 +1560,22 @@ static void menu_open(int kind, int x, int y, int crate) {
     if (g_menu.y < 2) g_menu.y = 2;
     touch();
 }
-static void sub_open(void) {
-    if (crates_count() == 0) { g_menu.sub = 1; g_menu.srows = 1; }
+/* kind 1: the crates (Add to crate), 2: the stars (Rate) */
+static void sub_open(int kind) {
+    g_menu.sub = kind; g_menu.sscroll = 0; g_menu.shover = -1;
+    if (kind == 2) g_menu.srows = RATE_ROWS;
+    else if (crates_count() == 0) g_menu.srows = 1;
     else {
-        g_menu.sub = 1;
         int rows = (L.H - 12) / SRC_H; if (rows > crates_count()) rows = crates_count(); if (rows < 1) rows = 1;
         g_menu.srows = rows;
     }
-    g_menu.sw = 200 < L.W - 8 ? 200 : L.W - 8;
+    int want = kind == 2 ? 150 : 200;
+    g_menu.sw = want < L.W - 8 ? want : L.W - 8;
     int sh = g_menu.srows * SRC_H + 4;
     g_menu.sx = g_menu.x + g_menu.w - 2;
     if (g_menu.sx + g_menu.sw > L.W - 2) g_menu.sx = g_menu.x - g_menu.sw + 2;   /* no room on the right: on the left */
     if (g_menu.sx < 2) g_menu.sx = 2;
-    g_menu.sy = g_menu.y;
+    g_menu.sy = g_menu.y + (kind == 2 ? MI_RATE : MI_CRATE) * SRC_H;   /* beside its item */
     if (g_menu.sy + sh > L.H - 4) g_menu.sy = L.H - 4 - sh;
     if (g_menu.sy < 2) g_menu.sy = 2;
     touch();
@@ -1543,6 +1584,7 @@ static int sub_at(int x, int y) {
     if (!g_menu.sub) return -2;
     Box b = { g_menu.sx, g_menu.sy, g_menu.sw, g_menu.srows * SRC_H + 4 };
     if (!in_box(&b, x, y)) return -2;
+    if (g_menu.sub == 2) { int r = (y - g_menu.sy - 2) / SRC_H; return r >= 0 && r < RATE_ROWS ? r : -1; }
     int ci = g_menu.sscroll + (y - g_menu.sy - 2) / SRC_H;
     return ci >= 0 && ci < crates_count() ? ci : -1;
 }
@@ -1553,12 +1595,68 @@ static int item_at(int x, int y) {
     return k >= 0 && k < g_menu.n ? k : -1;
 }
 
+/* own stars for library entries: one save, a toast */
+static void rate_entries(const int *idx, int n, int stars) {
+    if (n <= 0) return;
+    if (!myrate_writable()) { helper_toast("Own ratings are off: my_ratings.json could not be read"); return; }
+    const char **a = malloc(sizeof(char *) * (size_t)n * 2);
+    if (!a) return;
+    const char **t = a + n;
+    for (int k = 0; k < n; k++) { a[k] = g_lib.e[idx[k]].artist; t[k] = g_lib.e[idx[k]].title; }
+    int changed = 0, r = myrate_set(a, t, n, stars, &changed);
+    free(a);
+    int chat = ratings_on();                          /* the column shows the chat's stars: say whose these are */
+    const char *ss = stars > 1 ? "s" : "";
+    if (r != 0) helper_toast("Own ratings are off: my_ratings.json could not be read");
+    else if (!changed) ;                              /* nothing changed: no toast (a failed save toasts by itself) */
+    else if (n == 1 && stars) { if (chat) helper_toast("Your rating: %d star%s", stars, ss); else helper_toast("Rated %d star%s", stars, ss); }
+    else if (n == 1) helper_toast(chat ? "Your rating cleared" : "Rating cleared");
+    else if (stars) { if (chat) helper_toast("Your rating for %d songs: %d star%s", changed, stars, ss); else helper_toast("Rated %d songs: %d star%s", changed, stars, ss); }
+    else helper_toast("Cleared the rating of %d songs", changed);
+    touch();
+}
+/* the own rating the picked rows share, -1 when they differ (or none are picked) */
+static int picked_own(void) {
+    int cap = g_lib.n > 0 ? g_lib.n : 1, *all = malloc(sizeof(int) * cap), s = -1;
+    if (!all) return -1;
+    int n = picked(all, cap);
+    for (int k = 0; k < n; k++) {
+        int v = myrate_get(g_lib.e[all[k]].artist, g_lib.e[all[k]].title);
+        if (k == 0) s = v; else if (v != s) { s = -1; break; }
+    }
+    free(all);
+    return s;
+}
+/* the star (1..5) at x in the RATING column, 0 none */
+static int star_at(int x) {
+    if (!L.show_rate) return 0;
+    int step = STAR_H + 2, w = 5 * step - 2;
+    if (x < L.rate_x || x >= L.rate_x + w) return 0;  /* exactly the first star to the last: no rating by a near miss */
+    int k = (x - L.rate_x) / step + 1;
+    return k < 1 ? 1 : k > 5 ? 5 : k;
+}
+
 /* a click while the menu is open: an item, or anywhere else closes it */
+/* song i to deck k as LOAD_A / LOAD_B do it (a playing deck refuses, a missing file says so) */
+static void send_to_deck(int i, int k, const char *how) {
+    g_ui.sel = i; if (g_nmark) g_mark_sel = i;        /* marks stay */
+    od2_log("helper: %s deck %c: %s", how, 'A' + k, g_lib.e[i].path);
+    const Deck *d = &g_eng.deck[k];
+    unsigned seq0 = (unsigned)d->load_seq;
+    browse_load(k);
+    if ((unsigned)d->load_seq != seq0) helper_toast("Deck %c: %s", 'A' + k, g_lib.e[i].title);
+    touch();
+}
+
 static void menu_click(int x, int y) {
     int ci = sub_at(x, y);
     if (ci >= 0) {
         int cap = g_lib.n > 0 ? g_lib.n : 1, *all = malloc(sizeof(int) * cap);
-        if (all) { int n = picked(all, cap); add_entries(ci, all, n); free(all); }
+        if (all) {
+            int n = picked(all, cap);
+            if (g_menu.sub == 2) rate_entries(all, n, RATE_ROWS - 1 - ci); else add_entries(ci, all, n);
+            free(all);
+        }
         menu_close(); return;
     }
     if (ci == -1) return;                             /* the crate list's edge */
@@ -1571,7 +1669,15 @@ static void menu_click(int x, int y) {
         else { g_ask.open = 1; g_ask.crate = c; touch(); }
         return;
     }
-    if (k == 0) { if (crates_count()) sub_open(); return; }
+    if (k == MI_CRATE) { if (crates_count()) sub_open(1); return; }
+    if (k == MI_RATE) { sub_open(2); return; }
+    if (k == MI_SEND_A || k == MI_SEND_B) {           /* the right-clicked song, as LOAD_A / LOAD_B (refusals included) */
+        int i = g_menu.row;
+        menu_close();
+        if (g_menu.gen != g_lib.gen || i < 0 || i >= g_lib.n || g_lib.e[i].kind != LIB_TRACK) { helper_toast("The list changed -- right-click the song again"); return; }
+        send_to_deck(i, k - MI_SEND_A, "send to");
+        return;
+    }
     menu_close();
     remove_picked();
 }
@@ -1611,6 +1717,10 @@ static void key_down(const SDL_Keysym *k, int repeat) {
     if (sym == SDLK_F3) { if (!repeat && switch_due()) focus_window(g_main, "deck"); return; }   /* Esc stays "clear the search" only */
     if (g_view != 0) return;
     if (ctrl && sym == SDLK_z) { undo(); return; }
+    if (g_set.kb_hotkeys && (sym == SDLK_LEFT || sym == SDLK_RIGHT) && (k->mod & KMOD_SHIFT) && !(k->mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI))) {
+        if (!repeat) browse_load(sym == SDLK_RIGHT);   /* Shift+Left / Right: the selected song to deck A / B (as the deck window) */
+        return;
+    }
     switch (sym) {
     case SDLK_ESCAPE: set_filter(""); break;          /* never quits from here */
     case SDLK_BACKSPACE: {
@@ -1664,6 +1774,13 @@ static void list_click(int x, int y, int clicks) {
     if (r < 0 || r >= g_nrows) return;
     int i = g_rows[r];
     const LibEntry *e = &g_lib.e[i];
+    if (!ratings_on() && e->kind == LIB_TRACK && !e->missing) {   /* a star: own rating; no select, load or drag */
+        int k = star_at(x);
+        if (k > 0) {
+            if (clicks < 2) { int cur = myrate_get(e->artist, e->title); rate_entries(&i, 1, cur == k ? 0 : k); }   /* a double click is one */
+            return;
+        }
+    }
     SDL_Keymod mod = SDL_GetModState();
     marks_check();
     if ((mod & KMOD_CTRL) && e->kind == LIB_TRACK) {
@@ -1689,7 +1806,7 @@ static void list_click(int x, int y, int clicks) {
     } else { marks_clear(); g_ui.sel = i; g_anchor = i; g_drag.collapse = -1; }
     touch();
     if (clicks >= 2 && e->kind != LIB_TRACK) browse_open();
-    else if (e->kind == LIB_TRACK) { g_drag.pressed = 1; g_drag.x0 = x; g_drag.y0 = y; g_drag.entry = i; }
+    else if (e->kind == LIB_TRACK) { g_drag.pressed = 1; g_drag.x0 = x; g_drag.y0 = y; g_drag.entry = i; g_drag.gen = g_lib.gen; }
 }
 
 static void click(int x, int y, int clicks) {
@@ -1751,6 +1868,7 @@ static void right_click(int x, int y) {
     if (!marked(i)) { marks_clear(); g_ui.sel = i; g_anchor = i; }   /* the menu is for this row (or the marked rows) */
     else { g_ui.sel = i; g_mark_sel = i; }
     menu_open(MENU_TRACK, x, y, -1);
+    g_menu.row = i;
 }
 
 static void motion(int x, int y) {
@@ -1766,6 +1884,7 @@ static void motion(int x, int y) {
     }
     if (g_drag.dragging) {
         g_drag.x = x; g_drag.y = y;
+        deck_drop_hover(x < 0 || y < 0 || x >= L.W || y >= L.H);   /* outside: the deck window shows where it would load */
         if (L.narrow && !g_dd_open && in_box(&L.srcline, x, y)) dd_open();   /* the dropdown opens under a drag */
         int s = L.narrow ? dd_at(x, y) : src_at(x, y);
         g_drag.hover = s;
@@ -1773,23 +1892,49 @@ static void motion(int x, int y) {
         return;
     }
     if (g_menu.open) {                                /* highlight what the mouse is on */
+        static int lx;
         int k = item_at(x, y), ci = sub_at(x, y);
         int h = k >= 0 ? k : -1, sh = ci >= 0 ? ci : -1;
-        if (g_menu.kind == MENU_TRACK && k == 0 && !g_menu.sub && crates_count()) sub_open();
-        if (g_menu.kind == MENU_TRACK && k == 1) g_menu.sub = 0;
+        /* on the way to an open list (moving towards its side), crossing another item keeps the list:
+         * from Add to crate down / up to its list must not open Rate */
+        int owner = g_menu.sub == 1 ? MI_CRATE : g_menu.sub == 2 ? MI_RATE : -1;
+        int toward = owner >= 0 && (g_menu.sx > g_menu.x ? x > lx : x < lx);
+        lx = x;
+        if (g_menu.kind == MENU_TRACK && toward && k >= 0 && k != owner) { k = owner; h = owner; }
+        if (g_menu.kind == MENU_TRACK && k == MI_CRATE && g_menu.sub != 1 && crates_count()) sub_open(1);
+        if (g_menu.kind == MENU_TRACK && k == MI_RATE && g_menu.sub != 2) sub_open(2);
+        if (g_menu.kind == MENU_TRACK && k >= 0 && k != MI_CRATE && k != MI_RATE && g_menu.sub) { g_menu.sub = 0; touch(); }
         if (h != g_menu.hover || sh != g_menu.shover) { g_menu.hover = h; g_menu.shover = sh; touch(); }
+        return;
     }
+    /* own ratings: the row and star under the mouse (nothing to track while a ratings file is shown) */
+    int hv = -1, hs = 0;
+    if (g_view == 0 && !ratings_on() && !g_ask.open && x >= L.x0 && y >= L.list_y && y < L.list_y + L.list_rows * ROW_H) {
+        rows_update();                                /* (nothing to do unless the list changed) */
+        int r = g_scroll + (y - L.list_y) / ROW_H;
+        if (r >= 0 && r < g_nrows && g_rows[r] < g_lib.n && g_lib.e[g_rows[r]].kind == LIB_TRACK) {
+            hv = g_rows[r];
+            if (!g_lib.e[hv].missing) hs = star_at(x);
+        }
+    }
+    if (hv != g_hover || hs != g_hover_star) { g_hover = hv; g_hover_star = hs; touch(); }
 }
 
 static void release(int x, int y) {
-    (void)x; (void)y;
     if (g_drag.resizing) { g_drag.resizing = 0; touch(); return; }
     if (g_drag.dragging) {
         int s = g_drag.hover;
-        if (s >= 1 && s <= crates_count()) {
+        int out = x < 0 || y < 0 || x >= L.W || y >= L.H;   /* let go outside this window: on a deck? */
+        int k = deck_drop_now();                      /* (also ends the deck window's highlight) */
+        if (!out) k = -1;
+        if (s >= 1 && s <= crates_count() && !out) {
             int cap = g_lib.n > 0 ? g_lib.n : 1, *all = malloc(sizeof(int) * cap);
             if (all) { int n = picked(all, cap); add_entries(s - 1, all, n); free(all); }
-        }
+        } else if (k >= 0 && g_drag.gen != g_lib.gen) {   /* the list was replaced under the drag: its row is another song now */
+            od2_log("helper: drop on deck %c refused: the list changed during the drag", 'A' + k);
+            helper_toast("The list changed -- drag the song again");
+        } else if (k >= 0 && g_drag.entry >= 0 && g_drag.entry < g_lib.n && g_lib.e[g_drag.entry].kind == LIB_TRACK)
+            send_to_deck(g_drag.entry, k, "dragged to");   /* the song the drag started on (marks stay) */
         if (L.narrow) g_dd_open = 0;
     } else if (g_drag.pressed && g_drag.collapse >= 0) {   /* a plain click on a marked row: just that row */
         marks_clear(); g_ui.sel = g_drag.collapse; g_anchor = g_drag.collapse;
@@ -1820,8 +1965,9 @@ int helper_event(const SDL_Event *e) {
         case SDL_WINDOWEVENT_MOVED: case SDL_WINDOWEVENT_RESIZED: case SDL_WINDOWEVENT_SIZE_CHANGED:
             store_geometry(); g_dirty = 1; break;
         case SDL_WINDOWEVENT_FOCUS_GAINED: g_focus = 1; g_dirty = 1; break;
+        case SDL_WINDOWEVENT_LEAVE: if (g_hover >= 0) { g_hover = -1; g_hover_star = 0; touch(); } break;
         case SDL_WINDOWEVENT_FOCUS_LOST:               /* a drag cannot go on without the mouse */
-            g_focus = 0; if (g_drag.dragging || g_drag.resizing) memset(&g_drag, 0, sizeof g_drag);
+            g_focus = 0; if (g_drag.dragging || g_drag.resizing) { memset(&g_drag, 0, sizeof g_drag); deck_drop_hover(0); }
             g_dirty = 1; break;
         default: g_dirty = 1; break;                  /* exposed, shown, restored, ... */
         }
@@ -1864,7 +2010,7 @@ int helper_event(const SDL_Event *e) {
         int mx = 0, my = 0;
         if (g_test_mx >= 0) { mx = g_test_mx; my = g_test_my; }
         else { SDL_GetMouseState(&mx, &my); to_pixels(&mx, &my); }
-        if (g_menu.open && g_menu.sub && sub_at(mx, my) != -2) {
+        if (g_menu.open && g_menu.sub == 1 && sub_at(mx, my) != -2) {
             g_menu.sscroll -= e->wheel.y; int mxs = crates_count() - g_menu.srows;
             if (g_menu.sscroll > mxs) g_menu.sscroll = mxs;
             if (g_menu.sscroll < 0) g_menu.sscroll = 0;
@@ -1918,12 +2064,16 @@ void helper_log(void) {
             g_lib.src == LIBSRC_LIST ? "crate" : "folder", src_key(), SORT_NAMES[g_set.helper_sort < NSORT ? g_set.helper_sort : 0],
             g_set.helper_sort && g_set.helper_sort_desc ? " desc" : "", g_nmark,
             L.narrow ? "dropdown" : L.side_w ? "shown" : "collapsed", L.side_w,
-            g_menu.open ? (g_menu.kind == MENU_TRACK ? "track" : "crate") : "closed", g_menu.open && g_menu.sub ? " +crates" : "",
+            g_menu.open ? (g_menu.kind == MENU_TRACK ? "track" : "crate") : "closed",
+            g_menu.open && g_menu.sub == 1 ? " +crates" : g_menu.open && g_menu.sub == 2 ? " +rate" : "",
             g_dd_open ? "open" : "closed", g_edit.mode, g_edit.buf, g_ask.open);
     {
         int sc = L.narrow ? g_dd_scroll : g_side_scroll, rows = L.narrow ? L.dd_rows : L.side_w ? L.side_rows : 0, a = source_active();
         od2_log("hlog: sources %d, highlighted %d, scroll %d, rows %d: %s", nsources(), a, sc, rows, a >= sc && a < sc + rows ? "in view" : "not in view");
     }
+    od2_log("hlog: rating column %s at x %d, first row y %d, row %d px; showing %s; own ratings %d%s; hover %d star %d",
+            L.show_rate ? "shown" : "dropped", L.rate_x, L.list_y, ROW_H, ratings_on() ? "the ratings file" : "own",
+            myrate_count(), myrate_writable() ? "" : " (read-only this run)", g_hover, g_hover_star);
     for (int k = 0; k < 2; k++) od2_log("hlog: deck %c: %s", 'A' + k, g_eng.deck[k].track ? g_eng.deck[k].track->path : "(empty)");
     if (g_view == 0) {
         if (g_lib.mu) SDL_LockMutex(g_lib.mu);
@@ -1937,10 +2087,17 @@ void helper_log(void) {
             else if (e->missing) snprintf(bpm, sizeof bpm, "missing");
             else if (e->state == 1) snprintf(bpm, sizeof bpm, "%.2f", e->bpm);
             else snprintf(bpm, sizeof bpm, "%s", e->state == 0 ? "..." : "-");
-            od2_log("hlog:  %c%c%s %c %-6s %s | %s | %s | %s | %.0f s", i == g_ui.sel ? '>' : ' ', marked(i) ? '+' : ' ', deck,
+            char rate[48] = ""; Rating rt;
+            if (e->kind == LIB_TRACK) {
+                int mine = myrate_get(e->artist, e->title);
+                if (rating_shown(e->artist, e->title, &rt) && rt.votes > 0) snprintf(rate, sizeof rate, " | shown %.1f%s", rt.halves / 2.0, rt.mine ? " own" : " file");
+                else snprintf(rate, sizeof rate, " | shown -");
+                if (mine) snprintf(rate + strlen(rate), sizeof rate - strlen(rate), " | mine %d", mine);
+            }
+            od2_log("hlog:  %c%c%s %c %-6s %s | %s | %s | %s | %.0f s%s", i == g_ui.sel ? '>' : ' ', marked(i) ? '+' : ' ', deck,
                     e->kind == LIB_TRACK && nowplaying_was_played(e->path) ? '*' : ' ',
                     e->kind == LIB_UP ? "UP" : e->kind == LIB_DIR ? "FOLDER" : "TRACK", e->artist, e->title,
-                    bpm, entry_key(e), e->duration);
+                    bpm, entry_key(e), e->duration, rate);
         }
         if (g_lib.mu) SDL_UnlockMutex(g_lib.mu);
     } else {

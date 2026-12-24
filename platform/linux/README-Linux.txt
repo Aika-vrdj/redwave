@@ -1,4 +1,4 @@
-Redwave 1.1.0 (a modified decks4all 1.0) -- Linux x86_64
+Redwave 1.3.0 (a modified decks4all 1.0) -- Linux x86_64
 by Kim Schultz  ·  @kimschultz.jpg  ·  kimschultz.com.br
 Modified for Redwave by Aika, 2026. Not affiliated with or endorsed by the
 original author.

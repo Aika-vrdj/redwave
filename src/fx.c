@@ -1,5 +1,6 @@
 /* decks4all -- Copyright (C) 2026 Kim Schultz (@kimschultz.jpg, kimschultz.com.br)
  * SPDX-License-Identifier: GPL-3.0-or-later -- see LICENSE */
+/* Modified for Redwave by Aika, 2026 (see CHANGES-REDWAVE.md) */
 /* Stick FX: one slot for stick UP and one for stick DOWN on each deck.
  *
  * Every effect here is cheap on purpose (a Cortex-A35 runs two decks of

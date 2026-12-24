@@ -2027,6 +2027,8 @@ void deck_jog_search(Deck *d, int ticks) {
     deck_seek_seconds(d, s < 0 ? 0 : s > len ? len : s);
 }
 
+double deck_jog_sec_per_tick(void) { return JOG_SEC_PER_TICK; }
+
 void deck_seek_seconds(Deck *d, double s) {
     if (!d->track) return;
     engine_lock(); jump_to_r(d, s * d->track->rate, JR_SEEK); engine_unlock();

@@ -13,7 +13,112 @@ controller.
 For the details, see `docs/ARCHITECTURE.md` (how it works) and
 `port/decks4all/CONTROLS.md` (how to use it).
 
-## Unreleased
+## Redwave 1.3.0 (2026-12-22)
+
+The first release published on GitHub. The versions below it were used on
+stream but never published as downloads; 1.3.0 includes all of them.
+
+### Library
+- **Your own song ratings.** The library window's RATING column is there for
+  everyone now: click a star to give a song 1 to 5 stars, click it again to
+  clear it; right-click > **Rate** does it for one song or all the marked ones.
+  Faint empty stars on the selected row and under the mouse show where to
+  click; the click never selects, loads or drags. Saved in `my_ratings.json`
+  a moment after the last click, off the screen's thread (a damaged file is
+  kept as `.<date-time>.bad`; a failed save never touches the old file; two
+  Redwaves on one data folder merge, the newer change of each song wins), and
+  every saved change goes into `ratings_history.jsonl` with its date. BROWSE
+  shows the stars too. With a `ratings_file` set (a stream bot's votes) the
+  column shows those stars exactly as before and Redwave never writes to that
+  file; own stars are then given and seen in right-click > Rate.
+  *Why:* without a bot the column had nothing to show, and a DJ's own stars
+  are the first thing a recap or a crate wants.
+
+- **Right-click > Send to deck A / B** in the library window loads the
+  song you right-clicked, with the same rules as LOAD_A / LOAD_B (a playing
+  deck refuses, greyed in the menu; a missing file says so, in the library
+  window too). It is at the top of the song menu, then Rate and Add to crate.
+  *Why:* new users had no way to load a song with the mouse.
+
+- **Setting up by mouse in the deck window.** A library icon (the library
+  window, as F2) and a gear (Settings) under the crossfader; QUANT beside
+  them, red when on. Settings and its pages: click a row, click its < >,
+  wheel, BACK / CLOSE or right-click to go back; a first click only selects.
+  BROWSE: click, double-click a folder. Mapping: pad button, MIDI LEARN and
+  clear buttons on the selected row. The click that brings the window to the
+  front presses nothing; the handheld is unchanged.
+  *Why:* new users set Redwave up before they have a controller mapped.
+
+- **Playing by mouse in the deck window.** A button row per deck: CUE (hold),
+  play / pause, SYNC, headphones, -8 / +8 (right-click 16), ÷2, loop, ×2,
+  hot cues 1-4 (click set / jump, hold preview, right-click delete). The
+  mixer gets TRIM and takes the mouse: VOL, TRIM, HI / MID / LOW and the
+  crossfader by drag (relative, never a jump), double-click resets; QUANT
+  click. Overview click jumps, waveform drag scrubs, a song dragged from the
+  library window onto a deck loads it. With the buttons the waveforms are
+  34 px shorter each. A lost release (focus, leaving the window, a page
+  opening, a release that never came) always lets go. A MIDI fader or knob
+  the mouse moved waits for pickup, so the controller never makes a volume
+  or trim jump, and it keeps a small amber mark until the controller has
+  taken over. VOL and TRIM ignore the double-click while their deck plays.
+  No key lock or filter buttons: those stay on controllers.
+  *Why:* a new user without a controller could not play at all with the
+  mouse.
+
+- **Button & MIDI mapping shows the keyboard.** On a computer with no
+  gamepad connected, the PAD BUTTON column (the old handheld's buttons)
+  becomes KEYBOARD: each function's deck-screen key, named for the user's
+  keyboard layout as on the F1 map, or `--`; dimmed while Keyboard hotkeys
+  are OFF. Display only: no button box or button learning, and clearing a
+  row clears only its MIDI control, so the pad lines in `mapping.conf` stay
+  as they were. The A key (also deck A's CUE key) clears only on a second
+  press on the same row within 3 s; the mouse's x clears at once. The hints
+  and the bottom line give the keys of this page. With a gamepad plugged in
+  (or on the handheld) the PAD BUTTON column works as before, switching live.
+  *Why:* without a gamepad the pad button names meant nothing.
+
+- **Settings > Mouse control on the decks** (ON by default, `mouse_decks` in
+  settings.conf). OFF: no deck buttons and none of their click areas, the
+  waveforms at full height, the mixer and overview ignore the mouse, the small
+  status texts as before; only the library and gear icons take a click, BROWSE
+  ignores the wheel and clicks, and Settings stays fully usable by mouse.
+  Controls still waiting for pickup keep waiting (a message counts them).
+  *Why:* at a show the controller does everything, and a stray click must not.
+
+### Song history
+- **history.jsonl gets more fields at the end of each line:** the key
+  (Camelot, and the key it was played in when shifted), a session id per app
+  start, the play number in that session, and whether "Send stream feeds" was
+  on (a hint for show versus practice). The first six fields and the moment the
+  line is written are unchanged, so live readers keep working.
+- **history_ends.jsonl**, a new file: when a song leaves its deck (or the app
+  quits), the time it was last audible, the seconds it was audible on the
+  master, whether the feeds were on, and whether the app quit while it played.
+  *Why:* recaps had to guess how long songs and shows ran. It is a separate
+  file so that nothing reading history.jsonl can take an end line for a song.
+
+### Tools
+- **Recap script**, new: `tools/redwave_recap.py` reads the song history
+  (never changes it) and writes a recap JSON for a show, week, month or year,
+  to give to an AI chat or to make recap cards; see `docs/RECAPS.md`. It uses
+  the new files when they are there: real end times and audible seconds, the
+  key, own stars (`my_top_rated`) and dated own ratings (`rated_in_period`),
+  and `--live-only` to leave out shows whose feeds were off throughout. Songs
+  and totals only: no names, paths or chat. Python 3.8+, standard library
+  only; the Windows zip has it in `tools\` with `RECAPS.md`.
+  *Why:* the history was there, but nothing turned it into a recap.
+- Recaps: a show interrupted by a restart or a crash stays one show when
+  Redwave is back within 30 minutes of the last song (`--same-show`), across
+  midnight and period ends too; the JSON lists the interruptions and leaves
+  the off time out of the minutes. Practice with the feeds off right before a
+  show is not glued to it.
+
+### Fixes
+- **A time never shows 60 seconds**: the deck times rounded the seconds
+  after splitting off the minutes, so 1:59.97 showed as `-01:60.0` (in 1.2.0
+  too); it shows `-02:00.0` now.
+
+## Redwave 1.2.0 (2026-12-21)
 
 ### Mixing
 - **Limiter**, on by default (Settings > Limiter, key `limiter`), on the master
@@ -49,6 +154,11 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
   stays within half a cent.
 
 ### Library
+- **The Music folder is Windows' own** (the Music library folder, also when
+  moved to OneDrive or another drive), with `%USERPROFILE%\Music` as before
+  when Windows does not have one. A folder from the command line, OD2_MUSIC
+  or the last folder you dropped still comes first.
+  *Why:* on many PCs the Music folder is not under the user profile.
 - **Music videos and other formats (Windows).** MP4 and M4A (AAC), AAC,
   WMA, WebM, Opus and Ogg files now show in BROWSE and the helper, load on a
   deck, play, and get BPM, key, waveform and length like MP3s. They are
@@ -85,7 +195,80 @@ For the details, see `docs/ARCHITECTURE.md` (how it works) and
   The mouse wheel still scrolls freely. *Why:* the highlighted crate was off
   screen, so you could not see where the knob was.
 
+### Controller
+- **Button & MIDI mapping lists the functions by what they are for**: per
+  deck (A, then B) play (CUE, PLAY, headphone cue), sync and tempo, beat jump
+  (-16, -8, +8, +16), loop (on / off, /2, x2), hot cues 1-8 and their
+  deletes, key, the mixer (volume, trim, EQ knobs, kills, FX knob), the jog
+  wheel and the beat grid; then the sampler, browsing and the library, Beat FX
+  and the rest (crossfader, headphone mix, zoom, window switch). Only the menu
+  order changed: `mapping.conf` reads and saves the same.
+  *Why:* related buttons (beat jump +8 next to +16) were scattered, in the
+  order they were added.
+- **Play from the keyboard.** The deck screen has its own keyboard layout,
+  deck A on the left hand and deck B on the right: hot cues 1-4 on 1 2 3 4 /
+  7 8 9 0, SYNC / LOOP / loop /2 / x2 on Q W E R / U I O P, CUE / PLAY /
+  headphone cue on A S D / J K L, beat jump -16 -8 +8 +16 on Z X C V / M , . /,
+  plus tempo 0 (5 / 6), KEY LOCK (T / Y), HPF LOCK (F / H) and crossfader hard
+  A / B (B / N). Shift + Left / Right loads the selected song to deck A / B,
+  from the deck window, BROWSE and the library window. **F1** shows the map,
+  with the keys named as your keyboard prints them (they go by place, so any
+  layout works). CUE and hot cues hold to preview as on a controller; a key
+  is always let go, even if a menu opened or Shift changed meanwhile, and
+  losing focus lets go of all of them. Ctrl / Alt / Win combinations and key
+  repeat do nothing. Menus, Settings, the grid editor and BROWSE keep their
+  keys. Moved: Left Shift is no longer SELECT on the deck screen, so what it
+  reached there moved to keys of its own (Shift + Up quantize, Shift + Down
+  crossfader centre, B / N hard A / B, T / Y key lock, F / H HPF lock, 5 / 6
+  tempo 0); Z / M are now beat jump -16 (they were +16). The gamepad and its
+  mapping are unchanged.
+  *Why:* to try Redwave without a controller; the old keys were the
+  handheld's buttons, not a DJ layout.
+- **Keyboard hotkeys ON / OFF** (Settings > Keyboard hotkeys, saved as
+  `kb_hotkeys`; ON when missing). OFF: no key changes a deck, the mixer or
+  the crossfader; menus keep the arrows, Enter and Esc, and Shift + Enter
+  never quits. The F1 map shows the state and turns it on or off with Enter
+  or a click.
+  *Why:* typing in chat while the deck window has focus must never touch the
+  mix.
+
+### Look
+- **New logo**, redrawn by Aika: cleaner wave lines and spray
+  (`art/logo/redwave-logo.svg`). The Windows icon, the PNGs and the README
+  wordmark are rebuilt from it. The icon also comes in 20, 24 and 40 px (for
+  125 % and 150 % display scaling), and both windows now show it in the
+  title bar and the taskbar.
+  *Why:* the first version was a quick trace.
+- **REDWAVE is the default skin** for a new setup (a settings.conf without a
+  `skin` line). A saved skin stays as it is.
+  *Why:* new users should see Redwave's own look first.
+- **Texts name the keys you would press.** An empty deck says "ENTER to
+  browse" on the keyboard (with the hotkeys OFF: BROWSE from the controller,
+  F2, F1), "START to browse" on a gamepad; the grid editor's tips, the
+  mapping page and its toasts name keyboard keys too. With the hotkeys OFF
+  they keep the controller's button names for what only the controller can
+  do.
+  *Why:* a computer user without a gamepad does not know which key START is.
+
 ### Fixes
+- **The stream feed's deck on air follows the trims and the crossfader.** The
+  RedWave BPM port's deck on air (CC21), its track length and its BPM used to
+  go by the channel faders alone, ties to deck A. With both faders up and the
+  song on air told apart only by its trim, it named the wrong deck, and a
+  preview with a channel fader flipped it for as long as the fader was up. It
+  now uses the same rule as `nowplaying.json`: fader squared x crossfader x
+  trim, and a deck must count as audible there (fader 10 %, crossfader and trim
+  not nearly shut). The deck on air stays until the other one has been at least
+  3 dB louder for 1 s, so a trim swap or a crossfade moves it within about a
+  second and a preview of the waiting song (trim lower, or the same level for a
+  moment) does not. Nothing audible = deck 0. When the deck on air stops
+  (pause, cue tap, a loop stopped and restarted) it stays on air for up to 4 s,
+  as in `nowplaying.json`, unless a new track is loaded on it or the other deck
+  is 3 dB louder than it was for 1 s. The lights port (beat pulses, "new song",
+  its CC21) follows the same deck on air, still after its 1.5 s hold, so "new
+  song" fires at a trim swap and not at a preview.
+  *Why:* a chat bot names the song by this deck number, so it has to agree with
+  the now-playing file.
 - **SHIFT pressed while holding the platter no longer freezes the deck**
   (DDJ-FLX4). The controller then reports the release as another note, so the
   deck thought it was still held: silent, not playing on, and refusing a new
@@ -217,8 +400,10 @@ set up again.
 
 ## Redwave 1.0.1 (2026-12-11)
 
-The first public release. The sections below explain each feature, what it
-does and why; the ones marked (1.1.0) came with 1.1.0.
+The first release, used on stream (not published as a download). The
+sections below explain each feature, what it does and why; the ones marked
+(1.1.0) came with 1.1.0, and the changes of 1.2.0 and 1.3.0 are in their own
+sections at the top.
 
 ## Names and files
 
@@ -256,8 +441,8 @@ does and why; the ones marked (1.1.0) came with 1.1.0.
 ## TRIM per deck
 
 - **What:** a TRIM / gain knob per deck over MIDI (fully left silent,
-  centre 0 dB, fully right +12 dB; the left side changed since, see
-  *Unreleased*).
+  centre 0 dB, fully right +12 dB; the left side changed in 1.2.0, see
+  *Redwave 1.2.0*).
 - **Why:** set each track's level with the TRIM knob and keep the channel
   faders for mixing.
 
@@ -278,7 +463,7 @@ does and why; the ones marked (1.1.0) came with 1.1.0.
 ## Grid snap + undo
 
 - **What:** "beat 1 on the playhead" puts the beat grid on the current play
-  position, with beat 1 there (since after 1.1.0, see *Unreleased*), and an undo takes the last snap back (A_GRID_SNAP / A_GRID_UNDO,
+  position, with beat 1 there (since 1.2.0, see *Redwave 1.2.0*), and an undo takes the last snap back (A_GRID_SNAP / A_GRID_UNDO,
   B the same; for example on SHIFT + LOAD). The edited grid is saved like
   the grid editor's.
 - **Why:** fixing a beat grid live, from the controller.

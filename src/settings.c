@@ -28,7 +28,8 @@ static int g_dirty;                              /* changed outside the Settings
 static const char *NAMES[NSETTINGS] = {
     "Skin", "Frame rate", "HPF lock frequency", "Master headroom", "Key lock on new decks",
     "Pitch range", "Quantize", "Show DSP / FPS", "Default waveform zoom", "Crossfader curve",
-    "Play button quantization", "Vinyl brake on stop", "Controller lights", "BPM range (track analysis)", "Key notation",
+    "Play button quantization", "Vinyl brake on stop", "Controller lights", "Keyboard hotkeys", "Mouse control on the decks",
+    "BPM range (track analysis)", "Key notation",
     "Send stream feeds (loopMIDI)", "Sampler volume", "Limiter", "Key engine", "Effects", "Button & MIDI mapping",
     "Audio routing & headphone cue", "Credits",
 };
@@ -49,6 +50,8 @@ void settings_value(int i, char *b, size_t n) {
     case SET_PLAYQ: snprintf(b, n, "%s", g_set.play_quant ? "ON (lines up with the playing deck)" : "OFF"); break;
     case SET_BRAKE: if (g_set.brake_ms) snprintf(b, n, "%d ms", g_set.brake_ms); else snprintf(b, n, "OFF (instant stop)"); break;
     case SET_LEDS: snprintf(b, n, "%s", g_set.midi_leds ? "ON" : "OFF"); break;
+    case SET_KBHOT: snprintf(b, n, "%s", g_set.kb_hotkeys ? "ON (F1 shows the keys)" : "OFF (keys only in menus)"); break;
+    case SET_MOUSE: snprintf(b, n, "%s", g_set.mouse_decks ? "ON (deck buttons)" : "OFF (controller only)"); break;
     case SET_BPM_RANGE:
         if (!g_set.bpm_range) snprintf(b, n, "AUTO");
         else snprintf(b, n, "%d - %d BPM", 50 + 10 * g_set.bpm_range, 2 * (50 + 10 * g_set.bpm_range));
@@ -86,7 +89,7 @@ static void apply(int which) {
     g_eng.brake_ms = g_set.brake_ms;
     g_smp_gain = g_set.smp_volume / 100.f;        /* the sampler ramps to it, no click */
     midiout_enable(g_set.midi_leds);
-    feeds_enable(g_set.feeds, now_seconds());     /* off by default: Mixxx stays the main DJ app */
+    feeds_enable(g_set.feeds, now_seconds());     /* off at every start: switched on in Settings when wanted */
     atomic_store(&g_bpm_lo, g_set.bpm_range ? 50 + 10 * g_set.bpm_range : 0);
     g_eng.out_mode = g_set.out_mode; g_eng.master_mono = g_set.master_mono;
     g_eng.cue_mix = g_set.cue_mix / 100.f; g_eng.cue_level = g_set.cue_level / 100.f; g_eng.hp_auto = g_set.hp_auto;
@@ -115,6 +118,13 @@ void settings_change(int i, int dir) {
     case SET_PLAYQ: g_set.play_quant = !g_set.play_quant; break;
     case SET_BRAKE: g_set.brake_ms = step(BRAKE_V, N(BRAKE_V), g_set.brake_ms, dir); break;
     case SET_LEDS: g_set.midi_leds = !g_set.midi_leds; break;
+    case SET_KBHOT: g_set.kb_hotkeys = !g_set.kb_hotkeys; break;
+    case SET_MOUSE: {
+        g_set.mouse_decks = !g_set.mouse_decks;
+        int n = g_set.mouse_decks ? 0 : mapping_pickup_count();   /* they keep waiting: clearing them would jump */
+        if (n) { ui_toast("%d control%s wait%s for your controller", n, n > 1 ? "s" : "", n > 1 ? "" : "s"); od2_log("settings: mouse control off, %d control(s) still wait for the pickup", n); }
+        break;
+    }
     case SET_BPM_RANGE: g_set.bpm_range = (g_set.bpm_range + dir + NBPMRANGES) % NBPMRANGES; g_ui.reanalyse = 1; break;
     case SET_KEYNOTE: g_set.key_notation = (g_set.key_notation + dir + NKEYNOTES) % NKEYNOTES; break;
     case SET_FEEDS: g_set.feeds = !g_set.feeds; break;
@@ -170,6 +180,9 @@ void settings_load(const char *data_dir) {
     g_set.bfx_effect = FX_ECHO; g_set.bfx_beat = 1; g_set.bfx_tails = 1;   /* Beat FX: ECHO 1/2, tails on */
     g_set.smp_volume = 100;                           /* sampler volume: unity */
     g_set.limiter = 1;                                /* limiter: on, also for a settings.conf without the key */
+    g_set.kb_hotkeys = 1;                             /* keyboard hotkeys: on, so a computer without a controller can play */
+    g_set.mouse_decks = 1;                            /* the decks by mouse: on, for a new user setting up */
+    g_set.skin = SKIN_REDWAVE;                        /* new users: Redwave's own look (a saved skin line wins) */
 #if defined(__linux__) && defined(__aarch64__)
     g_set.key_classic = 1;                            /* handhelds: too slow for the shifter */
 #endif
@@ -223,6 +236,8 @@ void settings_load(const char *data_dir) {
             else if (!strcmp(k, "hp_auto_master")) g_set.hp_auto = v != 0;
             else if (!strcmp(k, "brake_ms")) g_set.brake_ms = v < 0 ? 0 : v > 5000 ? 5000 : v;
             else if (!strcmp(k, "midi_leds")) g_set.midi_leds = v != 0;
+            else if (!strcmp(k, "kb_hotkeys")) g_set.kb_hotkeys = v != 0;
+            else if (!strcmp(k, "mouse_decks")) g_set.mouse_decks = v != 0;
             else if (!strcmp(k, "helper")) g_set.helper = v != 0;
             else if (!strcmp(k, "helper_x")) g_set.helper_x = v;
             else if (!strcmp(k, "helper_y")) g_set.helper_y = v;
@@ -275,6 +290,10 @@ void settings_save(void) {
     fprintf(f, "# key_engine: key lock and key shift by rubberband (Rubber Band Library) or classic (as before)\n");
     fprintf(f, "key_engine = %s\n", g_set.key_classic ? "classic" : "rubberband");
     fprintf(f, "midi_leds = %d\n", g_set.midi_leds);
+    fprintf(f, "# kb_hotkeys: the deck window's keyboard hotkeys (F1 shows them), 1 = on, 0 = off (keys only in menus)\n");
+    fprintf(f, "kb_hotkeys = %d\n", g_set.kb_hotkeys);
+    fprintf(f, "# mouse_decks: the deck window's buttons and mouse mixer, 1 = on, 0 = off (only the Library and Settings icons)\n");
+    fprintf(f, "mouse_decks = %d\n", g_set.mouse_decks);
     fprintf(f, "key_notation = %s\n", KN_CONF[g_set.key_notation >= 0 && g_set.key_notation < NKEYNOTES ? g_set.key_notation : 0]);
     fprintf(f, "out_mode = %d\nmaster_mono = %d\ncue_mix = %d\ncue_level = %d\nhp_auto_master = %d\n", g_set.out_mode, g_set.master_mono, g_set.cue_mix, g_set.cue_level, g_set.hp_auto);
     fprintf(f, "out_dev = %s\ncue_dev = %s\n", g_set.out_dev, g_set.cue_dev);

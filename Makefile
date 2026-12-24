@@ -14,7 +14,7 @@
 #   make port       PortMaster zip    dist/decks4all-1.0-PortMaster.zip
 #   make linux      Linux x86_64      dist/decks4all-1.0-Linux-x86_64.tar.gz
 #                   (built with `zig cc` against glibc 2.27 when zig is available, else gcc)
-#   make windows    Windows x64       build/win/redwave.exe + dist/redwave-1.1.0-Windows.zip
+#   make windows    Windows x64       build/win/redwave.exe + dist/redwave-1.3.0-Windows.zip
 #                   (x86_64-w64-mingw32-gcc; run `make fetch-sdl-windows` once first)
 #   make macos      run ON A MAC:     build/mac/decks4all.app + build/mac/decks4all-1.0-macOS-<arch>.zip
 #   make source     source archives   dist/decks4all-1.0-source.zip / .tar.gz, and the Mac build kit
@@ -25,7 +25,7 @@
 # decks4all base version; the Linux / macOS / PortMaster packages stay decks4all-$(VERSION)
 VERSION = 1.0
 # Redwave version (keep in step with platform/windows/decks4all.rc); the Windows package
-RW_VERSION = 1.1.0
+RW_VERSION = 1.3.0
 RW_NAME    = redwave-$(RW_VERSION)
 SRC = src/main.c src/engine.c src/track.c src/analysis.c src/library.c src/ui.c \
       src/settings.c src/fx.c src/editor.c src/mapping.c src/fonts.c src/third.c src/plat.c \
@@ -145,7 +145,11 @@ windows: build/win/redwave.exe
 	rm -rf build/win/pkg && mkdir -p "build/win/pkg/redwave" dist
 	cp build/win/redwave.exe "build/win/pkg/redwave/redwave.exe"
 	cp LICENSE platform/windows/README-Windows.txt port/decks4all/CONTROLS.md THIRD_PARTY.md \
-	   port/decks4all/LICENSE.font-barlow.txt cross/LICENSE-SDL2.txt "build/win/pkg/redwave/"
+	   port/decks4all/LICENSE.font-barlow.txt cross/LICENSE-SDL2.txt platform/windows/LICENSE-MinGW-w64-runtime.txt \
+	   "build/win/pkg/redwave/"
+	mkdir -p "build/win/pkg/redwave/tools"
+	cp tools/redwave_recap.py "build/win/pkg/redwave/tools/"
+	cp docs/RECAPS.md "build/win/pkg/redwave/"
 	cd build/win/pkg && rm -f ../../../dist/$(RW_NAME)-Windows.zip && zip -qrX ../../../dist/$(RW_NAME)-Windows.zip "redwave"
 	@echo "dist/$(RW_NAME)-Windows.zip"
 

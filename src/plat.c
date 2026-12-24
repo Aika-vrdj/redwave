@@ -26,6 +26,10 @@
  * MIDI) and the folder helpers.
  */
 #define _GNU_SOURCE
+#if defined(_WIN32) && (!defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0601)
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601                           /* Windows 7+: SHGetKnownFolderPath (the Music folder) */
+#endif
 #include "od2.h"
 #include "plat.h"
 #include <errno.h>
@@ -37,6 +41,8 @@
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
+#  include <shlobj.h>
+#  include <knownfolders.h>
 #  include <mmsystem.h>
 #  include <direct.h>
 #  include <io.h>
@@ -256,6 +262,17 @@ void plat_data_dir(char *out, size_t n) {
 
 void plat_music_dir(char *out, size_t n) {
 #if defined(_WIN32)
+    /* Windows' own Music folder (FOLDERID_Music: also when moved, e.g. into OneDrive or to another
+     * drive), as UTF-8 like every path here; else %USERPROFILE%\Music as before */
+    PWSTR w = NULL;
+    int ok = 0;
+    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_Music, 0, NULL, &w)) && w) {
+        int k = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)n, NULL, NULL);
+        struct stat st;
+        ok = k > 1 && stat(out, &st) == 0 && (st.st_mode & S_IFDIR);
+    }
+    if (w) CoTaskMemFree(w);
+    if (ok) return;
     const char *h = getenv("USERPROFILE");
     snprintf(out, n, "%s\\Music", h && *h ? h : ".");
 #else

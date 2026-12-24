@@ -84,19 +84,61 @@ static void try_open(void) {
 }
 
 /* ---- BPM feed -------------------------------------------------------------------- */
-/* the loudest playing deck (any volume above 0) gives the BPM; on air needs >= 0.1 */
-static int loudest(double min_vol) {
+/* On air (CC21): the loudest audible deck by deck_air_level() (fader^2 x crossfader x TRIM,
+ * the rule of nowplaying.json), ties to A, 0 when none is audible. The deck on air stays
+ * while it is audible, until the other one has been clearly louder (AIR_SWITCH_RATIO) for
+ * AIR_SWITCH_TICKS: a TRIM swap or a crossfader move takes it over within about a second,
+ * a knob passing by on the way does not. Grace: when the deck on air stops (pause, cue
+ * tap, a loop stopped and restarted) it stays on air for AIR_GRACE_TICKS, measured
+ * against its last audible level, unless a new track is loaded on it. The BPM (CC20/52)
+ * is the on-air deck's; with none on air, the loudest playing deck that makes any sound
+ * at all. The lights feed takes its on air from here too (with its own 1.5 s hold). */
+#define AIR_SWITCH_TICKS 10                        /* 100 ms ticks */
+#define AIR_GRACE_TICKS  40                        /* 4 s: NP_GRACE_SECONDS */
+static int g_air_cur, g_air_over, g_air_quiet, g_air_seq, g_air_said = -1;
+static float g_air_ref;                            /* the on-air deck's level, its last audible one while quiet */
+static int air_deck(void) {
+    float l[2] = { deck_air_level(0), deck_air_level(1) };
+    int c = g_air_cur - 1;
+    if (c >= 0 && l[c] < 0 && !g_eng.deck[c].playing && g_eng.deck[c].load_seq == g_air_seq && ++g_air_quiet <= AIR_GRACE_TICKS) {
+        /* stopped, held: the other one still has to beat its last level. A deck that
+         * plays on but is turned down (fader, crossfader, TRIM) is a mix move: no grace */
+    } else if (c >= 0 && l[c] >= 0 && g_eng.deck[c].load_seq == g_air_seq) {
+        g_air_quiet = 0; g_air_ref = l[c];
+    } else {
+        g_air_over = 0; g_air_quiet = 0;
+        g_air_cur = l[0] < 0 && l[1] < 0 ? 0 : l[1] > l[0] ? 2 : 1;
+        c = g_air_cur - 1;
+        if (c >= 0) { g_air_ref = l[c]; g_air_seq = g_eng.deck[c].load_seq; }
+        c = -1;
+    }
+    if (c >= 0) {
+        int o = !c;
+        g_air_over = l[o] >= 0 && l[o] > g_air_ref * AIR_SWITCH_RATIO ? g_air_over + 1 : 0;
+        if (g_air_over >= AIR_SWITCH_TICKS) {
+            g_air_cur = o + 1; g_air_over = 0; g_air_quiet = 0; g_air_ref = l[o]; g_air_seq = g_eng.deck[o].load_seq;
+        }
+    }
+    if (g_air_cur != g_air_said) {
+        g_air_said = g_air_cur;
+        od2_log("feeds: on air %s (level A %.3f, B %.3f)", g_air_cur ? (g_air_cur == 1 ? "A" : "B") : "none", l[0], l[1]);
+    }
+    return g_air_cur;
+}
+static int bpm_deck(int air) {
+    if (air) return air;
     int best = 0; double bv = 0;
     for (int k = 0; k < 2; k++) {
         const Deck *d = &g_eng.deck[k];
         if (!d->playing || !d->track) continue;
-        double v = d->volume;
-        if (v >= min_vol && v > bv) { bv = v; best = k + 1; }
+        float a, b; xfade_gains(g_eng.xcurve, g_eng.xf_s, &a, &b);
+        double v = (double)d->volume * d->volume * (k ? b : a) * trim_gain(d->trim);
+        if (v > bv) { bv = v; best = k + 1; }
     }
     return best;
 }
 static void bpm_tick(void) {
-    int k = loudest(1e-9);
+    int air = air_deck(), k = bpm_deck(air);
     double bpm = k ? deck_bpm(&g_eng.deck[k - 1]) : 0;
     int value = (int)lround(bpm * 10);
     if (value < 0) value = 0; if (value > 16383) value = 16383;
@@ -106,7 +148,7 @@ static void bpm_tick(void) {
         out(P_BPM, 0xB0, 20, (value >> 7) & 0x7F);
         out(P_BPM, 0xB0, 52, value & 0x7F);
     }
-    int deck = loudest(0.1), dur = 0;
+    int deck = air, dur = 0;
     if (deck) {                                       /* the track length, as nowplaying.json's "duration" */
         double len = deck_length(&g_eng.deck[deck - 1]);
         dur = len > 0 ? (int)lround(len) : 0;
@@ -146,8 +188,8 @@ static void sampler_feed_frame(void) {
 }
 
 /* ---- lights feed ----------------------------------------------------------------- */
-static void lights_tick(void) {
-    int d = loudest(0.1);
+static void lights_tick(void) {                       /* after bpm_tick: the deck on air of this tick, held 1.5 s */
+    int d = g_air_cur;
     if (d != g_l_cand) { g_l_cand = d; g_l_cand_ms = 0; return; }
     g_l_cand_ms += 100;
     if (d == g_l_onair || g_l_cand_ms < 1500) return;
@@ -176,7 +218,7 @@ static void beats_frame(void) {
 
 /* ---- on / off, every frame ----------------------------------------------------------- */
 static void state_reset(void) {
-    g_bpm_last = -1; g_bpm_ticks = 0; g_air_last_deck = -1; g_air_last_dur = -1; g_air_ticks = 0;
+    g_bpm_last = -1; g_bpm_ticks = 0; g_air_cur = 0; g_air_over = 0; g_air_quiet = 0; g_air_seq = 0; g_air_ref = 0; g_air_said = -1; g_air_last_deck = -1; g_air_last_dur = -1; g_air_ticks = 0;
     for (int k = 0; k < 2; k++) { for (int c = 0; c < 7; c++) g_hud[k][c] = -1; g_load_seq[k] = g_eng.deck[k].load_seq; g_l_beat_ok[k] = 0; }
     g_smp_mask = sampler_playing_mask();               /* only samples that start from now on */
     g_l_onair = 0; g_l_cand = 0; g_l_cand_ms = 0;

@@ -5,8 +5,8 @@
 1 ICON "../icons/redwave.ico"
 1 24 "decks4all.manifest"
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,1,0,0
-PRODUCTVERSION 1,1,0,0
+FILEVERSION 1,3,0,0
+PRODUCTVERSION 1,3,0,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -14,11 +14,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Aika"
       VALUE "FileDescription", "Redwave"
-      VALUE "FileVersion", "1.1.0.0 (Redwave, based on decks4all 1.0)"
+      VALUE "FileVersion", "1.3.0.0 (Redwave, based on decks4all 1.0)"
       VALUE "InternalName", "redwave"
       VALUE "OriginalFilename", "redwave.exe"
       VALUE "ProductName", "Redwave"
-      VALUE "ProductVersion", "1.1.0 (Redwave, based on decks4all 1.0)"
+      VALUE "ProductVersion", "1.3.0 (Redwave, based on decks4all 1.0)"
       VALUE "LegalCopyright", "Kim Schultz - kimschultz.com.br; Redwave changes (C) 2026 Aika; GPL-3.0-or-later"
       VALUE "Comments", "A modified version of decks4all by Kim Schultz. Not affiliated with or endorsed by the original author."
     END

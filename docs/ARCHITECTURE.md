@@ -59,7 +59,7 @@ working. Please use it for new internal names too.
 | `src/editor.c` | grid editor logic (its own preview player) |
 | `src/mapping.c` | actions, pad layers, MIDI parsing and learn, `mapping.conf` |
 | `src/sampler.c` | 4 x 16 one-shot sample slots: loader thread, lock-free triggers, voices mixed into the master |
-| `src/nowplaying.c` | now-playing feed for stream overlays: `nowplaying.json`, `history.jsonl` (UI thread) |
+| `src/nowplaying.c` | now-playing feed for stream overlays: `nowplaying.json`, `history.jsonl`, `history_ends.jsonl` (UI thread) |
 | `src/midiout.c` | controller lights: MIDI output from the learned mapping, plus per-controller extras (DDJ-FLX4) |
 | `src/feeds.c` | Redwave: stream feeds over loopMIDI (default ports RedWave BPM, RedWave Samplers, RedWave HUD, RedWave Lights; `feed_port_*` settings), main thread, off by default |
 | `src/limiter.c` | Redwave: the limiter, master and headphone cue (audio thread) |
@@ -175,7 +175,7 @@ screenshot test at 720x720 (must be identical) and at 640x480 and
 |--|--|--|--|
 | `plat_desktop()` | 0 under the PortMaster launcher (it sets `OD2_DATA`), else 1 | 1 | 1 |
 | `plat_data_dir()` | `~/.local/share/decks4all` | `%APPDATA%\decks4all` | `~/Library/Application Support/decks4all` |
-| `plat_music_dir()` | `~/Music` | `%USERPROFILE%\Music` | `~/Music` |
+| `plat_music_dir()` | `~/Music` | the Music known folder (`SHGetKnownFolderPath(FOLDERID_Music)`, UTF-8), else `%USERPROFILE%\Music` | `~/Music` |
 | `plat_replace_file()` | `rename()` | `MoveFileEx(REPLACE_EXISTING)` | `rename()` |
 | `plat_lower_thread()` | SDL low priority + `setpriority` | SDL low priority | SDL low priority |
 | MIDI | ALSA raw MIDI files `/dev/snd/midiC*D*` | WinMM `midiIn*`, callback -> byte queue | CoreMIDI, all sources -> one input port -> byte queue |
@@ -203,6 +203,12 @@ data folder. Handheld mode is unchanged by all of this.
 2. Add its row to the `ACT[]` table in `mapping.c` (key for
    `mapping.conf`, display name, deck, continuous flag, and optionally
    `hide` = 1 to leave it out of the mapping menu).
+   Then put it in `MENU_ORDER` (mapping.c) where it belongs in the menu (its
+   group, A before B); the list holds every action once, hidden ones too (a
+   hidden one sits after the shown row it lands on). A `_Static_assert` checks
+   the count and `menu_build()` checks for doubles and gaps: a missing action is
+   still shown, at the end, with a line in the log. The enum order is never the
+   menu order, so ids (and old `mapping.conf` files, saved by name) never change.
    The menu walks rows, not action ids: `mapping_menu_rows()`,
    `mapping_menu_act(row)` and `mapping_menu_row(act)` skip hidden actions;
    `g_ui.sub_sel` stays an action id and `g_ui.sub_scroll` is a row. Hidden
@@ -224,9 +230,39 @@ Settings, its pages and the grid editor only. The deck screen has none: its
 deck screen's lines would be built
 from `g_pad_map` by `deck_hints()`; the other screens use templates in which
 `@Y`, `@L1`, `@SEL`, `@START`, `@DPAD`, ... become gamepad button names or
-keyboard keys (`KB_KEY[]`, keep it in step with the keys in `main.c`), and
-`[ ... ]` is shown on a gamepad only. `g_ui.kb_hints` follows the last input
-device.
+keyboard keys (`KB_KEY[]` via `btn_label()` / `ui_btn()`; with the keyboard hotkeys OFF only
+ENTER and the arrows keep keyboard names, the rest show the pad buttons; keep it in step with the menu keys in `main.c`
+`key_event()`), `[ ... ]` is shown on a gamepad only and `{ ... }` on the
+keyboard only. `g_ui.kb_hints` follows the last input device.
+
+**The deck window's keyboard** (`main.c`, `key_event()`): on the deck screen
+(no Settings, editor or BROWSE) keys go by scancode through `KEY_LAYOUT[]`
+(also read by ui.c's F1 map, `draw_keymap()`, which names each key with
+`SDL_GetKeyFromScancode()`) straight to `mapping_act_down()` / `_up()`, not
+through `g_pad_map`; plain arrows and Enter still press D-pad / START, so
+they follow the pad map. Shift + Left / Right = `ACT_LOAD_A` / `_B` on the
+deck screen and in BROWSE (the helper does the same in its `key_down()`,
+after its text boxes). Ctrl / Alt / GUI: no deck keys. Menus, Settings, the
+editor and BROWSE keep the old keys-as-buttons (`press(b)`, by keycode).
+Every press is remembered per scancode (`g_key_act[]` / `g_key_btn[]`), and
+the KEYUP lets go of exactly that, whatever changed meanwhile;
+`keys_release_all()` runs when the deck window loses focus. `g_ui.keymap`
+(F1) takes every key but F1, Esc, F2, F3, F11 and Ctrl+F until closed (Esc
+closes it first). Tests: `kd=NAME` / `ku=NAME` (SDL key names; `shift+`,
+`ctrl+`, `alt+` prefixes; `Comma` for the comma), `kfocus` (focus lost),
+`keylog` (both decks and what is open), `hotkeys=0/1` (as the Settings row),
+`mclick=XxY` (a click in the deck window).
+
+`g_set.kb_hotkeys` (Settings > Keyboard hotkeys, `SET_KBHOT`, settings.conf
+`kb_hotkeys`, missing = 1): with 0, `key_event()` passes only F1, F2, F3,
+F11, Ctrl+F and Esc on the deck screen, and in BROWSE / Settings / the editor
+only plain arrows and Enter (as D-pad / START); letters, digits, punctuation
+and Shift do nothing, so LShift is never SELECT and Shift+Enter never quits.
+The helper's Shift+Left / Right checks it too. The F1 map shows the state and
+flips it with Enter or a click on its switch (`deck_click()`, the only mouse
+input of the deck window, `g_ui.keymap_btn[]` drawn by ui.c);
+`hotkeys_watch()` lets go of held keys when it goes off. Keys are the only
+input it touches.
 
 **A new setting**
 1. Bump `NSETTINGS` in `od2.h` (sub-page rows `SET_EFFECTS`, `SET_MAPPING`,
@@ -907,8 +943,26 @@ toggles once per press: no auto-repeat while LEFT / RIGHT is held.
   them on enable, on a port (re)open and on a track load via `load_seq`).
   Every 100 ms (after a stall: one tick, then on from now, like a Mixxx
   timer): the BPM port (each pair on change or
-  every 10 ticks) and the light state machine for on air (a new loudest deck
-  must hold for 1.5 s). With feeds on and a sample sounding the loop does not
+  every 10 ticks) and the light state machine for on air (a new deck on air
+  must hold for 1.5 s).
+- **On air (BPM port):** `air_deck()` uses `deck_air_level(k)` (nowplaying.c,
+  shared with `nowplaying.json`): fader^2 x crossfader gain x `trim_gain()`, the
+  amplitude gain the engine applies (engine.c multiplies the same three), or -1
+  when the deck is not audible (stopped, fader < `NP_MIN_VOLUME` 0.1, crossfader
+  gain <= `NP_MIN_XFADE` 0.05, trim gain < `NP_MIN_TRIM` 0.05). The deck on air
+  keeps it while audible, until the other one is above it x `AIR_SWITCH_RATIO`
+  (1.41 = 3 dB, the ratio nowplaying.c also uses) for `AIR_SWITCH_TICKS` (10 =
+  1 s) in a row. Grace: when the deck on air stops (not playing) it is held for
+  `AIR_GRACE_TICKS` (40 = 4 s, `NP_GRACE_SECONDS`); the other deck is compared
+  with its last audible level, and a new `load_seq` on it ends the hold. A deck
+  playing on but turned down gets no grace. With none on air the louder audible
+  deck takes it at once (ties: A); nothing audible = 0. CC22/54 is that deck's length; CC20/52 that
+  deck's BPM, or with none on air the playing deck with the highest level above
+  0. Each change is logged (`feeds: on air B (level A 0.405, B 0.573)`).
+  nowplaying.c keeps its own timing (3 s switch, 15 s on air, 4 s grace).
+  `lights_tick()` runs after `bpm_tick()` and takes `g_air_cur` as its
+  candidate (1.5 s hold), so beats (note 36) come from that deck and note 37
+  marks a real change. With feeds on and a sample sounding the loop does not
   idle, so sampler ends are seen promptly; otherwise the idle loop still wakes
   at least every 250 ms and the ticks catch up.
 - **Beats:** Mixxx's `beat_active` rises when the play position passes a grid
@@ -944,7 +998,10 @@ per-user folder on desktops):
 | `keys_imported.tsv` | read only: keys Mixxx detected, `path<TAB>key 1-24` (header line `# decks4all keys_imported v1`), written by `tools/import_mixxx_keys.py` |
 | `crates/*.m3u8` | one crate per file, UTF-8 extended M3U: `#EXTM3U`, `#PLAYLIST:display name`, then `#EXTINF:secs,Artist - Title` and the absolute path per track (native separators; a path once, compared case-insensitively on Windows). The file name is the crate name made safe (`<>:"/\|?*` -> `_`, reserved names prefixed); the real name is in `#PLAYLIST:`. `tools/import_mixxx_crates.py` writes the same format from Mixxx (read-only on its database) |
 | `nowplaying.json` | both decks and the deck on air, rewritten (at most ~1/s) when something changes, and at least every 30 s |
-| `history.jsonl` | one line per track that went on air (audible 15 s; breaks under 4 s keep it on air) |
+| `history.jsonl` | one line per track that went on air (audible 15 s; breaks under 4 s keep it on air), written at that moment: `time, deck, artist, title, duration, bpm` (stream bots read these live), then `key` / `key_played` (Camelot), `session` (one id per app start), `play` (1, 2, .. in the session), `feeds` (Send stream feeds on). New fields only ever go at the end |
+| `history_ends.jsonl` | one line when a song from `history.jsonl` leaves its deck (a new load, an eject) or the app quits: `session, play, time` (to join it), `deck, artist, title, ended` (last audible), `audible_s` (audible seconds of the whole load), `feeds` (on at any audible moment), `closed` (quit while audible). A separate file so that no reader of `history.jsonl` takes it for a song; a crash writes none |
+| `my_ratings.json` | the user's own stars (library window), written by Redwave: `{"_format": "..", "Artist - Title": {"artist", "title", "stars": 1-5, "time"}}`. A damaged file is moved to `my_ratings.json.bad`; an unreadable one is never replaced in that run; a failed save keeps the ratings in memory and retries |
+| `ratings_history.jsonl` | one line per own rating change: `time, artist, title, stars` (0 = cleared), for recaps ("rated this month") |
 | `samples/bank1..4/` | read only: sampler files, sorted by name into slots 1..16 (`OD2_SAMPLES` overrides) |
 | `log.txt`, `log-1.txt` .. `log-5.txt` | desktop log of this run and of the last five, newest first; renamed at start by `log_rotate()`. If `log.txt` can't be renamed (open elsewhere), the new run is added to it (handheld: the launcher writes `log.txt` in the port folder) |
 
@@ -972,7 +1029,7 @@ No audio or video hardware needed; runs faster than real time.
     OD2_WAV=/tmp/out.wav ./build/decks4all.host
 
 `OD2_SCRIPT` is `time:command,...`. Deck commands start with `A.` or `B.`
-(`play`, `cue`, `sync`, `seek=`, `tempo=`, `vol=`, `filter=`, `loop`,
+(`play`, `cue`, `sync`, `seek=`, `tempo=`, `vol=`, `trim=` (knob 0..1), `filter=`, `loop`,
 `loopx=`, `jump=`, `keylock`, `range=`, `zoom=`, `eqhi=` / `eqmid=` /
 `eqlow=`, `killhi` / `killmid` / `killlow`, `jog=`). Others: `xfade=`,
 `xcurve=`, `skin=`, `shot=FILE.png`, `browser=1`, `settings=1`,
@@ -980,7 +1037,7 @@ No audio or video hardware needed; runs faster than real time.
 `outmode=`, `pflA=1`, `pflB=1`, `hpauto=0/1`, `kbhints=0/1`, `select=1` (hold SELECT), `bpmrange=K` (0 AUTO, K = 50+10K .. 2x), `waitlib` (wait for analysis), `stickAx=` / `stickAy=` / `stickBx=` / `stickBy=` (fake stick positions, -1..1), `fxstate`, `bfxstate` (the Beat FX unit and each deck's slot: busy, energy of its effect signal), `bfxbusy`, `limiter=0/1` (as the Settings row), `limlog` (the limiter's delay, reduction, and what its safety clamp caught), `setlog` / `setlog=4` (the settings rows / the effects page as shown), `setpress=N` (pad button N on the settings pages), `map=LBBAA` (layer L, button BB, action AA, e.g. `map=312`), `cuemix=`, `cuelvl=`, `mono`, `pq`,
 `fxAu` / `fxAd` / `fxBu` / `fxBd`, `hpfA` / `hpfB`, `editor=N`, `edseek=`,
 `edshift=`, `edbpm=`, `edbeat`, `edzoom=`, `edlog`, `edclose`, `state`,
-`vols`, `bench=FRAMES`, `act=KEY` (press + release) / `act=KEY=1` / `act=KEY=0` (hold / release) / `act=KEY=0..127` (knobs; `64+-n` for jog wheels), any `mapping.conf` action, e.g. `act=SMP_1`, `learn=KEY` (MIDI learn), `mapsave`, `esc` (Esc in the deck window), `maplist` (the mapping menu as shown), `mapstep=N` (move its selection N rows), `sub=N` (Settings page: 1 mapping, 2 audio routing, 3 credits, 4 effects), `uistate` (log what is open), `cues` (log cue points), `grid` (log both decks' grids and `.grid` files), `load=0/1` (reload a deck's track), `smp` (sampler stats), `np` (log `nowplaying.json`). Helper window: `helper=0/1` (creates it in test mode too; the dummy video driver allows the window, else it draws offscreen), `hview=0/1` (songs / samples), `hsearch=TEXT`, `hsize=WxH`, `hshot=FILE.bmp`, `hlog` (view, size, filter, selection, visible rows, deck paths), and synthetic input sent to it: `hkey=NAME` (SDL key name, e.g. `Down`, `Escape`, `Tab`), `htext=TEXT`, `hclick=XxY`, `hdbl=XxY`, `hwheel=N` / `hwheel=N@XxY` (with the mouse there), `focus` (= F3), `findkey` (= Ctrl+F). Mouse on the helper: `hdown=XxY` / `hup=XxY` / `hmove=XxY` (press, release, move: drags), `hrclick=XxY` (right-click), `hmods=ctrl|shift|ctrl+shift|none` (modifiers for the next clicks and keys). Crates: `crate=NAME` (create), `crename=OLD|NEW`, `cdel=NAME`, `cadd=NAME|PATH|PATH...`, `csel=NAME` / `csel=folders` (open a source), `csort=artist|title|bpm|key|length|rating|none` (a trailing `-` sorts descending), `cdrop=XxY|PATH|PATH...` (an Explorer drop on the helper at XxY), `clog` (source, counts, the crate list), `ccat=NAME` (the `.m3u8` as on disk, then as read back), `cfname=NAME` (its safe file name), `setsave` (write `settings.conf` now), `libwait=MS` (up to MS ms of real time for the library worker, applying what it read; `waitlib` waits until it is done); `csel` logs how long the UI thread took. `OD2_SCRIPT=@FILE` reads the script from a file (one command per line, `#` comments). Brake: `brakems=N` (set
+`vols`, `bench=FRAMES`, `act=KEY` (press + release) / `act=KEY=1` / `act=KEY=0` (hold / release) / `act=KEY=0..127` (knobs; `64+-n` for jog wheels), any `mapping.conf` action, e.g. `act=SMP_1`, `learn=KEY` (MIDI learn), `mapsave`, `esc` (Esc in the deck window), `maplist` (the mapping menu as shown), `mapstep=N` (move its selection N rows), `sub=N` (Settings page: 1 mapping, 2 audio routing, 3 credits, 4 effects), `uistate` (log what is open), `cues` (log cue points), `grid` (log both decks' grids and `.grid` files), `load=0/1` (reload a deck's track), `smp` (sampler stats), `np` (log `nowplaying.json`). Helper window: `helper=0/1` (creates it in test mode too; the dummy video driver allows the window, else it draws offscreen), `hview=0/1` (songs / samples), `hsearch=TEXT`, `hsize=WxH`, `hshot=FILE.bmp`, `hlog` (view, size, filter, selection, visible rows, deck paths), and synthetic input sent to it: `hkey=NAME` (SDL key name, e.g. `Down`, `Escape`, `Tab`; `hkey=shift+Left`), `htext=TEXT`, `hclick=XxY`, `hdbl=XxY`, `hwheel=N` / `hwheel=N@XxY` (with the mouse there), `focus` (= F3), `findkey` (= Ctrl+F). Mouse on the helper: `hdown=XxY` / `hup=XxY` / `hmove=XxY` (press, release, move: drags), `hrclick=XxY` (right-click), `hmods=ctrl|shift|ctrl+shift|none` (modifiers for the next clicks and keys). Crates: `crate=NAME` (create), `crename=OLD|NEW`, `cdel=NAME`, `cadd=NAME|PATH|PATH...`, `csel=NAME` / `csel=folders` (open a source), `csort=artist|title|bpm|key|length|rating|none` (a trailing `-` sorts descending), `cdrop=XxY|PATH|PATH...` (an Explorer drop on the helper at XxY), `clog` (source, counts, the crate list), `ccat=NAME` (the `.m3u8` as on disk, then as read back), `cfname=NAME` (its safe file name), `setsave` (write `settings.conf` now), `libwait=MS` (up to MS ms of real time for the library worker, applying what it read; `waitlib` waits until it is done); `csel` logs how long the UI thread took. `OD2_SCRIPT=@FILE` reads the script from a file (one command per line, `#` comments). Brake: `brakems=N` (set
 `brake_ms`), `A.brake` (= A_BRAKE), `spdlog=1` (log speed, playing and
 position every block while a deck brakes, and the reason for any silent
 block). Lights: `ledfake=NAME` (a fake output that logs every message as

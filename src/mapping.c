@@ -264,18 +264,70 @@ int action_continuous(int a) { return a > 0 && a < NACT ? ACT[a].cont : 0; }
 int action_hidden(int a) { return a > 0 && a < NACT ? ACT[a].hide : 0; }
 const char *mapping_action_key(int a) { return a > 0 && a < NACT ? ACT[a].key : "NONE"; }
 
-/* the mapping menu's rows: 0 = restore the defaults, then every action that is not hidden, in table order */
-int mapping_menu_rows(void) { int n = 1; for (int a = 1; a < NACT; a++) n += !ACT[a].hide; return n; }
-int mapping_menu_act(int row) {
-    if (row <= 0) return 0;
-    for (int a = 1; a < NACT; a++) if (!ACT[a].hide && --row == 0) return a;
-    return 0;
+/* the mapping menu's rows: 0 = restore the defaults, then every action that is not hidden,
+ * in MENU_ORDER (by what it is for, not by the enum, whose numbers stay as they are). Every
+ * action is listed exactly once, hidden ones too: a hidden one is placed after the shown one
+ * whose row it lands on. menu_build() checks the list; an action missing from it is still
+ * shown, at the end, with a line in the log. */
+static const int MENU_ORDER[] = {
+    ACT_A_CUE, ACT_A_PLAY, ACT_A_PFL,
+    ACT_A_SYNC, ACT_A_SYNC_RESET, ACT_A_BPM_UP, ACT_A_BPM_DOWN, ACT_A_TEMPO, ACT_A_TEMPO0,
+    ACT_A_JUMP_BACK, ACT_A_JUMP_BACK_8, ACT_A_JUMP_FWD_8, ACT_A_JUMP_FWD,
+    ACT_A_LOOP, ACT_A_LOOP_HALF, ACT_A_LOOP_X2,
+    ACT_A_HOTCUE_1, ACT_A_HOTCUE_2, ACT_A_HOTCUE_3, ACT_A_HOTCUE_4, ACT_A_HOTCUE_5, ACT_A_HOTCUE_6, ACT_A_HOTCUE_7, ACT_A_HOTCUE_8,
+    ACT_A_HOTCUE_DEL_1, ACT_A_HOTCUE_DEL_2, ACT_A_HOTCUE_DEL_3, ACT_A_HOTCUE_DEL_4,
+    ACT_A_HOTCUE_DEL_5, ACT_A_HOTCUE_DEL_6, ACT_A_HOTCUE_DEL_7, ACT_A_HOTCUE_DEL_8,
+    ACT_A_KEY_DOWN, ACT_A_KEY_UP, ACT_A_KEY_SYNC, ACT_A_KEY_RESET, ACT_A_KEYLOCK,
+    ACT_A_VOL, ACT_A_TRIM, ACT_A_EQ_HI, ACT_A_EQ_MID, ACT_A_EQ_LOW, ACT_A_EQ_RESET,
+    ACT_A_KILL_HI, ACT_A_KILL_MID, ACT_A_KILL_LOW, ACT_A_FX, ACT_A_HPF,
+    ACT_A_JOG, ACT_A_JOG_TOP, ACT_A_JOG_SEARCH, ACT_A_JOG_TOUCH, ACT_A_BRAKE,
+    ACT_A_GRID_SNAP, ACT_A_GRID_UNDO,
+    ACT_B_CUE, ACT_B_PLAY, ACT_B_PFL,
+    ACT_B_SYNC, ACT_B_SYNC_RESET, ACT_B_BPM_UP, ACT_B_BPM_DOWN, ACT_B_TEMPO, ACT_B_TEMPO0,
+    ACT_B_JUMP_BACK, ACT_B_JUMP_BACK_8, ACT_B_JUMP_FWD_8, ACT_B_JUMP_FWD,
+    ACT_B_LOOP, ACT_B_LOOP_HALF, ACT_B_LOOP_X2,
+    ACT_B_HOTCUE_1, ACT_B_HOTCUE_2, ACT_B_HOTCUE_3, ACT_B_HOTCUE_4, ACT_B_HOTCUE_5, ACT_B_HOTCUE_6, ACT_B_HOTCUE_7, ACT_B_HOTCUE_8,
+    ACT_B_HOTCUE_DEL_1, ACT_B_HOTCUE_DEL_2, ACT_B_HOTCUE_DEL_3, ACT_B_HOTCUE_DEL_4,
+    ACT_B_HOTCUE_DEL_5, ACT_B_HOTCUE_DEL_6, ACT_B_HOTCUE_DEL_7, ACT_B_HOTCUE_DEL_8,
+    ACT_B_KEY_DOWN, ACT_B_KEY_UP, ACT_B_KEY_SYNC, ACT_B_KEY_RESET, ACT_B_KEYLOCK,
+    ACT_B_VOL, ACT_B_TRIM, ACT_B_EQ_HI, ACT_B_EQ_MID, ACT_B_EQ_LOW, ACT_B_EQ_RESET,
+    ACT_B_KILL_HI, ACT_B_KILL_MID, ACT_B_KILL_LOW, ACT_B_FX, ACT_B_HPF,
+    ACT_B_JOG, ACT_B_JOG_TOP, ACT_B_JOG_SEARCH, ACT_B_JOG_TOUCH, ACT_B_BRAKE,
+    ACT_B_GRID_SNAP, ACT_B_GRID_UNDO,
+    ACT_SMP_1, ACT_SMP_2, ACT_SMP_3, ACT_SMP_4, ACT_SMP_5, ACT_SMP_6, ACT_SMP_7, ACT_SMP_8,
+    ACT_SMP_9, ACT_SMP_10, ACT_SMP_11, ACT_SMP_12, ACT_SMP_13, ACT_SMP_14, ACT_SMP_15, ACT_SMP_16,
+    ACT_SMP_BANK_NEXT, ACT_SMP_BANK_PREV, ACT_SMP_BANK_1, ACT_SMP_BANK_2, ACT_SMP_BANK_3, ACT_SMP_BANK_4,
+    ACT_SMP_STOP_ALL, ACT_SMP_GAIN,
+    ACT_BROWSE_SCROLL, ACT_BROWSE_UP, ACT_BROWSE_DOWN, ACT_BROWSE_ENTER, ACT_BROWSE_BACK, ACT_LOAD_A, ACT_LOAD_B,
+    ACT_CRATE_NEXT, ACT_CRATE_PREV, ACT_CRATE_SCROLL, ACT_VIEW_SONGS, ACT_VIEW_SAMPLES, ACT_HELPER_TOGGLE,
+    ACT_BFX_NEXT, ACT_BFX_PREV, ACT_BFX_BEAT_DOWN, ACT_BFX_BEAT_UP, ACT_BFX_ON, ACT_BFX_ON_2, ACT_BFX_ON_3,
+    ACT_BFX_RELEASE, ACT_BFX_RELEASE_2, ACT_BFX_RELEASE_3, ACT_BFX_LEVEL,
+    ACT_BFX_CH1, ACT_BFX_CH2, ACT_BFX_CH3, ACT_BFX_DECK_A, ACT_BFX_DECK_B, ACT_BFX_DECK_BOTH,
+    ACT_XFADER, ACT_XF_LEFT, ACT_XF_RIGHT, ACT_XF_A, ACT_XF_B, ACT_XF_CENTRE,
+    ACT_CUE_MIX, ACT_CUE_VOL, ACT_ZOOM_IN, ACT_ZOOM_OUT, ACT_QUANTIZE, ACT_BROWSER, ACT_WINDOW_SWITCH,
+};
+_Static_assert(sizeof MENU_ORDER / sizeof MENU_ORDER[0] == NACT - 1, "MENU_ORDER: every action once");
+static int g_menu_n, g_menu_act[NACT], g_menu_row[NACT];   /* rows (0 = restore); action -> row */
+static void menu_build(void) {
+    if (g_menu_n) return;
+    int seen[NACT] = { 0 }, row = 0, bad = 0;
+    g_menu_act[0] = 0; g_menu_n = 1;
+    for (size_t i = 0; i < sizeof MENU_ORDER / sizeof MENU_ORDER[0]; i++) {
+        int a = MENU_ORDER[i];
+        if (a <= 0 || a >= NACT || seen[a]++) { od2_log("mapping: MENU_ORDER: action %d listed twice or out of range", a); bad = 1; continue; }
+        if (!ACT[a].hide) { row = g_menu_n; g_menu_act[g_menu_n++] = a; }
+        g_menu_row[a] = row;
+    }
+    for (int a = 1; a < NACT; a++) if (!seen[a]) {    /* never lose an action: at the end */
+        od2_log("mapping: MENU_ORDER: %s is missing (shown at the end)", ACT[a].key); bad = 1;
+        if (!ACT[a].hide) row = g_menu_n, g_menu_act[g_menu_n++] = a;
+        g_menu_row[a] = row;
+    }
+    if (bad) od2_log("mapping: MENU_ORDER needs fixing (src/mapping.c)");
 }
-int mapping_menu_row(int act) {                  /* a hidden action: the row of the shown one before it */
-    int row = 0;
-    for (int a = 1; a < NACT && a <= act; a++) if (!ACT[a].hide) row++;
-    return row;
-}
+int mapping_menu_rows(void) { menu_build(); return g_menu_n; }
+int mapping_menu_act(int row) { menu_build(); return row > 0 && row < g_menu_n ? g_menu_act[row] : 0; }
+int mapping_menu_row(int act) { menu_build(); return act > 0 && act < NACT ? g_menu_row[act] : 0; }   /* a hidden action: the row of the shown one before it */
 
 /* the original fixed layout */
 void mapping_defaults(void) {
@@ -496,9 +548,62 @@ static void tempo_fader(Deck *d, int k, int v) {
     p->set = d->tempo; p->range = d->range;
 }
 
+/* Mixer pickup (soft takeover) after the mouse. The crossfader, VOL, TRIM and EQ can be
+ * moved with the mouse in the deck window; the controller's fader or knob for it then sits
+ * somewhere else, and its next message would make the sound jump (a volume or trim jump on
+ * air). So once the mouse moved one, its MIDI control is ignored until it comes within
+ * 2 steps of the value on screen or passes it between two messages; then it takes over
+ * again. One toast per mouse move. Main thread only. */
+static struct { int need, prev, hinted; } g_mpick[NACT];
+static int mouse_pickable(int a) {
+    return a == ACT_XFADER || a == ACT_A_VOL || a == ACT_B_VOL || a == ACT_A_TRIM || a == ACT_B_TRIM
+        || (a >= ACT_A_EQ_HI && a <= ACT_A_EQ_LOW) || (a >= ACT_B_EQ_HI && a <= ACT_B_EQ_LOW);
+}
+static float mixer_value(int a) {
+    switch (a) {
+    case ACT_XFADER: return g_eng.xfade;
+    case ACT_A_VOL: case ACT_B_VOL: return g_eng.deck[a == ACT_B_VOL].volume;
+    case ACT_A_TRIM: case ACT_B_TRIM: return g_eng.deck[a == ACT_B_TRIM].trim;
+    }
+    int k = a >= ACT_B_EQ_HI;
+    return g_eng.deck[k].eq[a - (k ? ACT_B_EQ_HI : ACT_A_EQ_HI)];
+}
+void mapping_mouse_moved(int a) {
+    if (a <= 0 || a >= NACT || !mouse_pickable(a) || !g_midi_map[a].type) return;   /* no MIDI control: nothing to pick up */
+    if (!g_mpick[a].need) od2_log("mapping: %s moved by the mouse: its MIDI control waits for pickup", ACT[a].key);
+    g_mpick[a].need = 1; g_mpick[a].prev = -1; g_mpick[a].hinted = 0;
+}
+int mapping_pickup_waiting(int a) { return a > 0 && a < NACT && g_mpick[a].need; }
+int mapping_pickup_count(void) { int n = 0; for (int a = 1; a < NACT; a++) n += g_mpick[a].need != 0; return n; }
+static int mouse_pickup_wait(int a, int v) {        /* 1: ignore this message */
+    if (!g_mpick[a].need) return 0;
+    float cur = mixer_value(a) * 127.f;
+    int pv = g_mpick[a].prev;
+    int crossed = pv >= 0 && ((pv < cur) != (v < cur));
+    if (!crossed && fabsf(v - cur) > 2.f) {
+        g_mpick[a].prev = v;
+        if (!g_mpick[a].hinted) {
+            g_mpick[a].hinted = 1;
+            static const char *const BN[3] = { "HI", "MID", "LOW" };
+            char nm[24];
+            if (a == ACT_XFADER) snprintf(nm, sizeof nm, "CROSSFADER");
+            else if (a == ACT_A_VOL || a == ACT_B_VOL) snprintf(nm, sizeof nm, "DECK %c VOL", a == ACT_B_VOL ? 'B' : 'A');
+            else if (a == ACT_A_TRIM || a == ACT_B_TRIM) snprintf(nm, sizeof nm, "DECK %c TRIM", a == ACT_B_TRIM ? 'B' : 'A');
+            else snprintf(nm, sizeof nm, "DECK %c %s", a >= ACT_B_EQ_HI ? 'B' : 'A', BN[a - (a >= ACT_B_EQ_HI ? ACT_B_EQ_HI : ACT_A_EQ_HI)]);
+            ui_toast("%s: move the controller to the screen's position to take over", nm);
+            od2_log("mapping: %s ignored until pickup (control %d, screen %.0f)", ACT[a].key, v, cur);
+        }
+        return 1;
+    }
+    g_mpick[a].need = 0;
+    od2_log("mapping: %s picked up at %d", ACT[a].key, v);
+    return 0;
+}
+
 /* faders and knobs: v 0..127 */
 static void action_value(int a, int v) {
     float x = v / 127.f;
+    if (a > 0 && a < NACT && mouse_pickable(a) && mouse_pickup_wait(a, v)) return;
     switch (a) {
     case ACT_XFADER: g_eng.xfade = x; break;
     case ACT_A_VOL: g_eng.deck[0].volume = x; break;
@@ -528,6 +633,9 @@ static void action_value(int a, int v) {
 
 /* ---- pad --------------------------------------------------------------------- */
 static int g_held_act[B_COUNT];
+
+void mapping_act_down(int a) { if (a > 0 && a < NACT) action_down(a); }
+void mapping_act_up(int a) { if (a > 0 && a < NACT) action_up(a); }
 
 void mapping_pad_press(int btn, int select) {
     int a = g_pad_map[select ? 1 : 0][btn];
