@@ -204,19 +204,33 @@ int deck_key_effective(const Deck *d) {
     return k ? key_transpose(k, (int)lround(deck_key_semis(d))) : 0;
 }
 
+/* one log line per key action: what the deck had and has, and the other deck's key as heard */
+void key_action_log(const Deck *d, const char *action, int shift_before) {
+    const Deck *o = &g_eng.deck[!d->id];
+    int own = deck_key(d), ek = deck_key_effective(d), ok = deck_key_effective(o);
+    od2_log("key: deck %c %s | own %s, now %s | deck %c %s | shift %+d -> %+d | key lock %s | %s, deck %c %s",
+            'A' + d->id, action, own ? key_text(own) : "-", ek ? key_text(ek) : "-", 'A' + o->id, ok ? key_text(ok) : "-",
+            shift_before, d->key_shift, d->keylock ? "on" : "off", d->playing ? "playing" : "stopped",
+            'A' + o->id, o->playing ? "playing" : "stopped");
+}
+
 static void shift_set(Deck *d, int s) {
     if (s > 12) s = 12; if (s < -12) s = -12;
     engine_lock(); d->key_shift = s; engine_unlock();
 }
 void deck_key_shift(Deck *d, int delta) {
+    int was = d->key_shift;
     shift_set(d, d->key_shift + delta);
     int e = deck_key_effective(d);
     ui_toast("DECK %c  KEY %+d%s%s", 'A' + d->id, d->key_shift, e ? "  " : "", e ? key_text(e) : "");
+    key_action_log(d, delta > 0 ? "KEY UP" : "KEY DOWN", was);
 }
 void deck_key_reset(Deck *d) {
+    int was = d->key_shift;
     shift_set(d, 0);
     int e = deck_key_effective(d);
     ui_toast("DECK %c  KEY RESET%s%s", 'A' + d->id, e ? "  " : "", e ? key_text(e) : "");
+    key_action_log(d, "KEY RESET", was);
 }
 
 /* RESET SYNC: back to the track's own BPM and key in one press. The same
@@ -231,6 +245,7 @@ void deck_sync_reset(Deck *d) {
      * tempo instead of jumping along with the reset. A stopped one that follows this
      * playing deck (held) stays synced and follows the reset tempo. */
     Deck *o = &g_eng.deck[!d->id];
+    int was = d->key_shift;
     engine_lock();
     int held = deck_sync_held(d);                     /* (settles who follows whom, before o->sync is read) */
     int follows = deck_sync_held(o), freed = o->sync && !follows;
@@ -238,6 +253,7 @@ void deck_sync_reset(Deck *d) {
     if (!held) { d->sync = 0; d->pll = 1; d->tempo = 0; }
     d->key_shift = 0;
     engine_unlock();
+    key_action_log(d, "RESET SYNC", was);
     double bpm = deck_has_grid(d) ? d->track->bpm : 0;
     int k = deck_key(d);
     if (held) { ui_toast("DECK %c: KEY RESET%s%s, follows deck %c", 'A' + d->id, k ? " -- " : "", k ? key_text(k) : "", 'A' + !d->id); return; }
@@ -249,35 +265,73 @@ void deck_sync_reset(Deck *d) {
              : follows ? (d->id ? " (deck A follows)" : " (deck B follows)") : "");
 }
 
-/* Shift d so its effective key is the other deck's, or that key's relative
- * major / minor (same Camelot number): the smallest shift within +-6 wins;
- * at the same size the same key beats the relative one, then down beats up. */
-int deck_key_sync(Deck *d) {
-    const Deck *o = &g_eng.deck[!d->id];
-    int kd = deck_key(d), ko = deck_key_effective(o);
-    if (!kd || !ko) {
-        ui_toast("KEY SYNC: no key for deck %c", !kd ? 'A' + d->id : 'A' + o->id);
-        return -99;
+/* ---- KEY SYNC: small shifts only -----------------------------------------------------
+ * A shift of n semitones moves a key 7n steps round the Camelot wheel, so within
+ * +-KEY_SYNC_MAX = 2 semitones a key reaches its own number and numbers 2, 5 (= -7) and 7
+ * away. That is always enough to land on the other deck's number or one next to it:
+ *   1. the same key or its relative (same number): the smallest shift; at the same size
+ *      the same key before the relative, then down before up;
+ *   2. else a key one number away (n +- 1) with the other deck's letter (A / B);
+ *   3. else one number away with the other letter (a diagonal mix), the last resort.
+ * Within 2 and 3 the smallest shift wins, then down before up. An unknown key leaves the
+ * deck alone. The KEY SYNC light (deck_key_matched) is on for the same set of keys, so it
+ * is on after every press that worked. */
+#define KEY_SYNC_MAX 2
+static int cam_dist(int a, int b) {                    /* steps round the wheel between two Camelot numbers, 0..6 */
+    int d = abs(key_camelot(a) - key_camelot(b)) % 12;
+    return d > 6 ? 12 - d : d;
+}
+/* how k sits against the other deck's key o: 0 same key, 1 relative, 2 next number, same
+ * letter, 3 next number, other letter, -1 further (or a key unknown) */
+int key_sync_class(int k, int o) {
+    if (k < 1 || k > 24 || o < 1 || o > 24) return -1;
+    int dist = cam_dist(k, o), same_letter = minor_of(k) == minor_of(o);
+    if (dist == 0) return same_letter ? 0 : 1;
+    if (dist == 1) return same_letter ? 2 : 3;
+    return -1;
+}
+static const char *const KS_WHAT[4] = { "same key as", "relative of", "next to", "next to (other letter)" };
+
+/* the shift that puts base on o by the rules above: -99 when a key is unknown */
+int key_sync_choose(int base, int o, int *cls) {
+    int best = -99, best_score = 1 << 30, bc = -1;
+    for (int s = -KEY_SYNC_MAX; s <= KEY_SYNC_MAX; s++) {
+        int c = key_sync_class(key_transpose(base, s), o);
+        if (c < 0) continue;
+        int tier = c <= 1 ? 0 : c == 2 ? 1 : 2;
+        int score = tier * 1000 + abs(s) * 4 + (c == 1 ? 2 : 0) + (s > 0 ? 1 : 0);
+        if (score < best_score) { best_score = score; best = s; bc = c; }
     }
-    int tsemi = (int)lround(deck_key_semis(d) - d->key_shift);   /* what the tempo adds (keylock off) */
-    int base = key_transpose(kd, tsemi);
-    int best = 99, best_score = 1 << 30;
-    for (int s = -6; s <= 6; s++) {
-        int k = key_transpose(base, s);
-        int exact = k == ko, rel = !exact && key_compatible(k, ko);
-        if (!exact && !rel) continue;
-        int score = abs(s) * 4 + (rel ? 2 : 0) + (s > 0 ? 1 : 0);
-        if (score < best_score) { best_score = score; best = s; }
-    }
-    if (best == 99) { ui_toast("KEY SYNC: deck %c cannot reach %s", 'A' + d->id, key_text(ko)); return -99; }
-    shift_set(d, best);
-    ui_toast("DECK %c  KEY SYNC %+d  %s", 'A' + d->id, best, key_text(deck_key_effective(d)));
+    if (cls) *cls = bc;
     return best;
 }
 
-/* KEY SYNC's light: on while the two decks are in key (same key or relative),
- * shifted or not, so it also says "already in key" before anything is pressed */
+int deck_key_sync(Deck *d) {
+    const Deck *o = &g_eng.deck[!d->id];
+    int kd = deck_key(d), ko = deck_key_effective(o), was = d->key_shift;
+    if (!kd || !ko) {
+        ui_toast("KEY SYNC: deck %c has no key -- left as it is", !kd ? 'A' + d->id : 'A' + o->id);
+        key_action_log(d, "KEY SYNC (no key: left alone)", was);
+        return -99;
+    }
+    int tsemi = (int)lround(deck_key_semis(d) - d->key_shift);   /* what the tempo adds (keylock off) */
+    int base = key_transpose(kd, tsemi), cls = -1;
+    int best = key_sync_choose(base, ko, &cls);
+    if (best == -99) {
+        ui_toast("KEY SYNC: deck %c is more than %d semitones from %s -- left as it is", 'A' + d->id, KEY_SYNC_MAX, key_text(ko));
+        key_action_log(d, "KEY SYNC (nothing within 2: left alone)", was);
+        return -99;
+    }
+    shift_set(d, best);
+    ui_toast("DECK %c  KEY SYNC %+d  %s  (%s deck %c's %s)", 'A' + d->id, best, key_text(deck_key_effective(d)), KS_WHAT[cls], 'A' + o->id, key_text(ko));
+    char a[64]; snprintf(a, sizeof a, "KEY SYNC (%s)", KS_WHAT[cls]);
+    key_action_log(d, a, was);
+    return best;
+}
+
+/* KEY SYNC's light: on while the two decks are in key by KEY SYNC's rule (the same key, the
+ * relative, or one Camelot number apart), shifted or not, so it also says "already in key"
+ * before anything is pressed, and it is on after every press that worked */
 int deck_key_matched(const Deck *d) {
-    int a = deck_key_effective(d), b = deck_key_effective(&g_eng.deck[!d->id]);
-    return key_compatible(a, b);
+    return key_sync_class(deck_key_effective(d), deck_key_effective(&g_eng.deck[!d->id])) >= 0;
 }

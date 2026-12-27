@@ -1836,6 +1836,7 @@ void deck_loop_scale(Deck *d, float f) {
 void deck_keylock_toggle(Deck *d) {
     engine_lock(); d->keylock = !d->keylock; d->ws_active = 0; engine_unlock();
     msg("DECK %c: KEY LOCK %s", 'A' + d->id, d->keylock ? "on" : "off");
+    key_action_log(d, d->keylock ? "KEY LOCK on" : "KEY LOCK off", d->key_shift);
 }
 
 void deck_tempo_nudge(Deck *d, double delta) {

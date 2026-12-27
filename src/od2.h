@@ -25,7 +25,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 
-#define OD2_VERSION "1.3.0"
+#define OD2_VERSION "1.3.1"
 #define APP_NAME "Redwave"            /* the name people see; data folder, exe and OD2_ names stay decks4all */
 #ifdef RW_TEST_BUILD                     /* test builds (-DRW_TEST_BUILD): window titles say so */
 #define APP_TITLE APP_NAME " TEST"
@@ -110,6 +110,10 @@ typedef struct {
     double key_conf;
 } AnalysisResult;
 int       analyzer_finish(Analyzer *a, AnalysisResult *r);
+int       analyzer_tempo_near(Analyzer *a, double hint, double span, double *bpm, double *clarity, double *conf, double *phase);   /* TAP BPM */
+int       analyzer_beat_pull(const Analyzer *a, double per, double from, double to, double *t0);   /* TAP BPM: beats onto the attacks */
+void      analyzer_want_attacks(Analyzer *a);   /* TAP BPM, before the first feed: keep the 1 ms > 3 kHz energy too */
+int       analyzer_attack_peaks(const Analyzer *a, double per, double from, double to, double *ph, double *sc, int max);   /* TAP BPM: the beat's attack from the audio alone */
 void      analyzer_free(Analyzer *a);
 void      analyzer_want_key(Analyzer *a, int on);   /* before the first feed: detect the key from the same stream */
 /* key detection on its own (analysis.c): chroma of the whole track -> 24 key profiles */
@@ -620,7 +624,11 @@ void   editor_revert(void);
 void   editor_auto(void);
 int    editor_bar_beat(double s, int *bar, int *beat); /* 0 before the grid */
 void   deck_grid_snap(int k);     /* live deck: nearest beat onto the playhead, saved as .grid */
-void   deck_grid_undo(int k);     /* the grid from before that deck's last snap */
+void   deck_grid_undo(int k);     /* the grid (and BPM) from before that deck's last snap or tap */
+void   deck_tap_bpm(int k);       /* TAP BPM: k 0 / 1 a deck, 2 the grid editor (editor.c) */
+int    deck_tap_status(int k, double now, double *bpm);   /* taps so far (0 none, -1 finding the beat), the running BPM */
+void   tap_poll(void);            /* every frame: applies a finished TAP BPM search */
+extern double (*g_tap_clock)(void);   /* the taps' clock: now_seconds (tests: the test time) */
 
 /* ---- pad buttons (named by the label printed on the R36 Ultra) ---------- */
 enum { B_A, B_B, B_X, B_Y, B_L1, B_R1, B_L2, B_R2, B_SELECT, B_START, B_L3, B_R3,
@@ -671,6 +679,8 @@ enum {
     ACT_BFX_NEXT, ACT_BFX_PREV, ACT_BFX_BEAT_DOWN, ACT_BFX_BEAT_UP, ACT_BFX_ON, ACT_BFX_RELEASE,
     ACT_BFX_LEVEL, ACT_BFX_CH1, ACT_BFX_CH2, ACT_BFX_DECK_A, ACT_BFX_DECK_B, ACT_BFX_DECK_BOTH,
     ACT_BFX_ON_2, ACT_BFX_RELEASE_2, ACT_BFX_CH3, ACT_BFX_ON_3, ACT_BFX_RELEASE_3,
+    /* TAP BPM (added after Beat FX, same reason) */
+    ACT_A_TAP_BPM, ACT_B_TAP_BPM,
     NACT
 };
 typedef struct { uint8_t type, ch, num; } MidiBind;      /* type 0 none, 1 note, 2 CC */
@@ -917,6 +927,7 @@ enum {
     HIT_XFADER, HIT_QUANT,
     HIT_OVERVIEW,     /* the whole-track strip (a = deck): a click jumps there */
     HIT_WAVE,         /* the waveform (a = deck): a drag scrubs it */
+    HIT_TAP,          /* the deck's BPM number (a = deck): a click is a TAP BPM tap */
 };
 enum { DB_CUE, DB_PLAY, DB_SYNC, DB_PFL, DB_JB8, DB_JF8, DB_LHALF, DB_LOOP, DB_LX2, DB_HOT1, DB_HOT2, DB_HOT3, DB_HOT4, DB_N };
 enum { MX_VOL, MX_TRIM, MX_HI, MX_MID, MX_LOW, MX_N };
@@ -1031,7 +1042,10 @@ void   deck_key_shift(Deck *d, int delta);        /* KEY_UP / KEY_DOWN: +-1 semi
 void   deck_key_reset(Deck *d);
 void   deck_sync_reset(Deck *d);                  /* RESET SYNC: sync off, tempo 0, key shift 0 (the track's own BPM and key) */
 int    deck_key_sync(Deck *d);                    /* KEY_SYNC: the shift chosen, or -99 when a key is unknown */
-int    deck_key_matched(const Deck *d);           /* shifted, and in key with the other deck (KEY_SYNC light) */
+int    deck_key_matched(const Deck *d);           /* in key with the other deck by KEY SYNC's rule (KEY_SYNC light) */
+int    key_sync_class(int k, int other);          /* 0 same, 1 relative, 2 next number same letter, 3 next other letter, -1 no */
+int    key_sync_choose(int base, int other, int *cls);   /* KEY SYNC's shift (-2..+2) for base against other, -99 none */
+void   key_action_log(const Deck *d, const char *action, int shift_before);   /* one log line per key action */
 
 /* misc */
 double now_seconds(void);

@@ -70,6 +70,7 @@ struct Analyzer {
     /* fine kick envelope */
     double  fine_len, fine_acc, f_sum; int f_n;
     FVec    fine;
+    int     want_att; double fh_sum; FVec fine_hi;   /* TAP BPM only: the 1 ms > 3 kHz energy (analyzer_want_attacks) */
 
     int64_t frames;
     int64_t first_audible;       /* -1 until found */
@@ -135,10 +136,12 @@ void analyzer_feed(Analyzer *a, const int16_t *s, int frames) {
             a->e_low = a->e_hi = 0; a->e_n = 0;
         }
         a->f_sum += x * x; a->f_n++;                         /* full-band energy */
+        if (a->want_att) a->fh_sum += h * h;
         if (++a->fine_acc >= a->fine_len) {
             a->fine_acc -= a->fine_len;
             fv_push(&a->fine, (float)(a->f_sum / a->f_n));
-            a->f_sum = 0; a->f_n = 0;
+            if (a->want_att) fv_push(&a->fine_hi, (float)(a->fh_sum / a->f_n));
+            a->f_sum = 0; a->fh_sum = 0; a->f_n = 0;
         }
         a->frames++;
     }
@@ -222,6 +225,29 @@ static double offbeat_ratio(const float *o, int n, double T) {
     return s[i] > 0 ? off / s[i] : 0;
 }
 
+/* the onset curve the tempo is found on: rectified log-energy flux of the kick band plus half
+ * the high band's, its local mean (0.5 s) removed. n = a->env_low.n values, malloc'd */
+static float *onset_curve(const Analyzer *a, int n) {
+    float *o = calloc(n, sizeof(float));
+    for (int t = 1; t < n; t++) {
+        float dl = a->env_low.v[t] - a->env_low.v[t - 1];
+        float dh = a->env_hi.v[t]  - a->env_hi.v[t - 1];
+        o[t] = (dl > 0 ? dl : 0) + 0.5f * (dh > 0 ? dh : 0);
+    }
+    {
+        int W = (int)(ENV_RATE * 0.5);
+        float *m = calloc(n, sizeof(float));
+        double acc = 0;
+        for (int t = 0; t < n; t++) {
+            acc += o[t]; if (t >= W) acc -= o[t - W];
+            m[t] = acc / (t < W ? t + 1 : W);
+        }
+        for (int t = 0; t < n; t++) { float v = o[t] - m[t]; o[t] = v > 0 ? v : 0; }
+        free(m);
+    }
+    return o;
+}
+
 _Atomic int g_bpm_lo;                                     /* 0 = AUTO */
 
 static double acf_at(const double *acf, int len, double L) {      /* linear interpolation */
@@ -263,23 +289,7 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
     if (n < (int)(ENV_RATE * 8)) return -1;                 /* < 8 s: no tempo */
 
     /* onset curve: rectified log-energy flux, local mean removed */
-    float *o = calloc(n, sizeof(float));
-    for (int t = 1; t < n; t++) {
-        float dl = a->env_low.v[t] - a->env_low.v[t - 1];
-        float dh = a->env_hi.v[t]  - a->env_hi.v[t - 1];
-        o[t] = (dl > 0 ? dl : 0) + 0.5f * (dh > 0 ? dh : 0);
-    }
-    {
-        int W = (int)(ENV_RATE * 0.5);
-        float *m = calloc(n, sizeof(float));
-        double acc = 0;
-        for (int t = 0; t < n; t++) {
-            acc += o[t]; if (t >= W) acc -= o[t - W];
-            m[t] = acc / (t < W ? t + 1 : W);
-        }
-        for (int t = 0; t < n; t++) { float v = o[t] - m[t]; o[t] = v > 0 ? v : 0; }
-        free(m);
-    }
+    float *o = onset_curve(a, n);
 
     if (getenv("OD2_DUMP_ONSET")) {                        /* analysis research: dump the onset curves */
         FILE *df = fopen(getenv("OD2_DUMP_ONSET"), "wb");
@@ -469,9 +479,162 @@ int analyzer_finish(Analyzer *a, AnalysisResult *r) {
     return 0;
 }
 
+#ifndef TEMPO_ROUND
+#define TEMPO_ROUND 0.99                                   /* the whole tempo's fold against the best (tempo_near) */
+#endif
+/* TAP BPM (editor.c): the exact tempo near a tapped one. The same folding as the analysis,
+ * over the whole track, but only within hint * (1 +- span): what was tapped decides the
+ * octave (half / double as tapped). clarity: the best fold (refined) against the median fold
+ * of that sweep -- near 1 when the audio has no steady beat there; phase: where a beat of it falls
+ * (seconds, mod the period, to ~10 ms). 0 ok, -1 too short. */
+int analyzer_tempo_near(Analyzer *a, double hint, double span, double *bpm, double *clarity, double *conf, double *phase) {
+    int n = a->env_low.n;
+    if (n < (int)(ENV_RATE * 8) || hint < 30 || hint > 400) return -1;
+    float *o = onset_curve(a, n);
+    /* the fold's peak is narrow on a long track (0.01 BPM off drifts 0.1 beat over 1500 beats):
+     * steps of a quarter of that width, so the sweep cannot step over it */
+    double dur = (double)a->frames / a->rate, nb0 = dur * hint / 60.0;
+    double step = nb0 > 0 ? hint * 0.25 / nb0 : 0.05; if (step > 0.05) step = 0.05; if (step < 0.005) step = 0.005;
+    double lo = hint * (1 - span), hi = hint * (1 + span), best = -1, bt = hint;
+    int cap = (int)((hi - lo) / step) + 4, ns = 0;
+    double *sc = malloc(cap * sizeof *sc);
+    for (double b = lo; b <= hi && ns < cap; b += step) {
+        double s = fold_score(o, n, 60 * ENV_RATE / b, 64, NULL);
+        sc[ns++] = s;
+        if (s > best) { best = s; bt = b; }
+    }
+    double fb = bt, fs = best;
+    for (double b = bt - 0.08; b <= bt + 0.08; b += 0.002) {
+        double s = fold_score(o, n, 60 * ENV_RATE / b, 64, NULL);
+        if (s > fs) { fs = s; fb = b; }
+    }
+    /* the whole BPM nearest wins (taps are rough): when it could not be told apart over this track
+     * (drift under 0.04 beats, as analyzer_finish), or, within the taps' window, it folds nearly
+     * as well as the best (TEMPO_ROUND) -- a short or kick-less file (an intro: 149.71 for 150)
+     * folds about as well over a few tenths of a BPM. A fraction stays only when the audio
+     * clearly shows it: 137.98 over 450 beats folds 14 % worse at 138. A half BPM is a
+     * fraction like any other; only a fraction that cannot be told from one snaps to it. */
+    double nbeats = dur * fb / 60.0, R = round(fb), H = round(fb * 2) / 2;
+    double fr = fold_score(o, n, 60 * ENV_RATE / R, 64, NULL);
+    if (fabs(R - fb) * nbeats / fb < 0.04 || (R >= lo && R <= hi && fr >= TEMPO_ROUND * fs)) { fb = R; fs = fr; }
+    else if (fabs(H - fb) * nbeats / fb < 0.04) { fb = H; fs = fold_score(o, n, 60 * ENV_RATE / fb, 64, NULL); }
+    for (int i = 1; i < ns; i++) { double v = sc[i]; int j = i - 1; while (j >= 0 && sc[j] > v) { sc[j + 1] = sc[j]; j--; } sc[j + 1] = v; }
+    double med = ns ? sc[ns / 2] : 0;
+    if (phase) {                                          /* a beat of that tempo: the folded peak, seconds (mod the period) */
+        double ph = 0; fold_score(o, n, 60 * ENV_RATE / fb, 128, &ph);
+        *phase = ph / ENV_RATE + 0.5 / ENV_RATE;
+    }
+    free(sc); free(o);
+    *bpm = fb; *clarity = med > 0 ? fs / med : 0; if (conf) *conf = fs;
+    return 0;
+}
+
+/* TAP BPM: the beats of period per through t0, between from and to (seconds), pulled onto the
+ * attacks as analyzer_finish does (the steepest 3 ms rise of the 1 ms full-band energy within
+ * +-40 ms, louder than -40 dB and > ~6 dB up; the median offset; twice). Returns the beats that
+ * had an attack (0: none, t0 unchanged); *t0 moved by the median. */
+int analyzer_beat_pull(const Analyzer *a, double per, double from, double to, double *t0) {
+    int fn = a->fine.n, best = 0;
+    if (fn < 100 || per <= 0) return 0;
+    for (int pass = 0; pass < 2; pass++) {
+        float offs[1024]; int nb = 0;
+        double b = *t0 + ceil((from - *t0) / per) * per;
+        for (; b <= to && nb < 1024; b += per) {
+            int c = (int)(b * FINE_RATE), lo = c - 40, hi = c + 40;
+            if (lo < 2 || hi >= fn - 1) continue;
+            float bd = 0, peak = -99; int bi = -1;
+            for (int i = lo; i <= hi; i++) {
+                float d = logf(a->fine.v[i + 1] + 1e-6f) - logf(a->fine.v[i - 2] + 1e-6f), lv = logf(a->fine.v[i] + 1e-6f);
+                if (d > bd) { bd = d; bi = i; }
+                if (lv > peak) peak = lv;
+            }
+            if (bi >= 0 && peak > -9.2f && bd > 1.4f) offs[nb++] = (float)(bi / FINE_RATE - b);
+        }
+        if (nb < 8) return best;
+        qsort(offs, nb, sizeof(float), cmp_f);
+        *t0 += offs[nb / 2];
+        best = nb;
+    }
+    return best;
+}
+
+/* TAP BPM: where the beat's attack is, from the audio alone (nothing about the taps goes in).
+ * Each band (full, > 3 kHz): the 1 ms energy averaged over ATT_W ms, the rise of its log over
+ * 2*ATT_H ms (a step reads as one clean rise; the bare 1 ms energy of a loud bass ripples with
+ * its waveform, every few ms a "steep rise", so a search window's median sat at its own centre
+ * -- wherever the taps put it). The rises between from and to are folded on the period at 1 ms
+ * over the WHOLE beat; its peaks (at least half the highest, 20 ms apart, the strongest first)
+ * are the candidates, each then refined with a 4 ms window within +-10 ms. The wide window reads
+ * an onset ATT_EARLY ms early, the narrow one 1 ms (both measured on a synthetic kick).
+ * ph[]: seconds mod per; sc[]: the peak over the fold's mean (a clear kick: about 4 and more).
+ * Returns the candidates found (0: too few beats, or no attack envelope). */
+enum { ATT_W = 16, ATT_H = 4, ATT_W2 = 4, ATT_H2 = 2, ATT_EARLY = 6, ATT_SEP = 20, ATT_REF = 10 };
+static void att_fold(const float *f, const float *g, int i0, int i1, int W, int H, double perms, int P, double *hist) {
+    int b0 = i0 - H - W, b1 = i1 + H + W, nb = b1 - b0;
+    double *cf = malloc((nb + 1) * sizeof *cf), *cg = malloc((nb + 1) * sizeof *cg);
+    float *S = malloc(nb * sizeof *S), *T = malloc(nb * sizeof *T);
+    cf[0] = cg[0] = 0;
+    for (int k = 0; k < nb; k++) { cf[k + 1] = cf[k] + f[b0 + k]; cg[k + 1] = cg[k] + g[b0 + k]; }
+    int h0 = W / 2;
+    for (int k = 0; k < nb; k++) {
+        if (k - h0 < 0 || k - h0 + W > nb) { S[k] = T[k] = 0; continue; }
+        S[k] = (float)log((cf[k - h0 + W] - cf[k - h0]) / W + 1e-9);
+        T[k] = (float)log((cg[k - h0 + W] - cg[k - h0]) / W + 1e-9);
+    }
+    for (int i = i0; i < i1; i++) {
+        int k = i - b0;
+        double r = S[k + H] - S[k - H], q = T[k + H] - T[k - H];
+        double v = (r > 0 ? r : 0) + (q > 0 ? q : 0);
+        hist[(int)lround(fmod((double)i, perms)) % P] += v;
+    }
+    free(cf); free(cg); free(S); free(T);
+}
+int analyzer_attack_peaks(const Analyzer *a, double per, double from, double to, double *ph, double *sc, int max) {
+    int fn = a->fine.n;
+    if (!a->want_att || a->fine_hi.n != fn || per <= 0.1 || max < 1) return 0;
+    double perms = per * 1000;
+    int P = (int)lround(perms), pad = ATT_W + ATT_H + 2;
+    double f0 = from * 1000, f1 = to * 1000;                 /* clamped before the cast: to may be "the end" (1e9) */
+    if (f0 < pad) f0 = pad;
+    if (f1 > fn - pad) f1 = fn - pad;
+    int i0 = (int)f0, i1 = (int)f1;
+    if (P < 100 || P > 3000 || i1 - i0 < 16 * perms) return 0;
+    double *h = calloc(P, sizeof *h), *h2 = calloc(P, sizeof *h2), *sm = malloc(P * sizeof *sm), *s2 = malloc(P * sizeof *s2);
+    att_fold(a->fine.v, a->fine_hi.v, i0, i1, ATT_W, ATT_H, perms, P, h);
+    att_fold(a->fine.v, a->fine_hi.v, i0, i1, ATT_W2, ATT_H2, perms, P, h2);
+    double mean = 0, top = 0;
+    for (int q = 0; q < P; q++) {
+        double v = 0; for (int d = -2; d <= 2; d++) v += h[(q + d + P) % P];
+        sm[q] = v / 5; mean += sm[q]; if (sm[q] > top) top = sm[q];
+        s2[q] = (h2[(q + P - 1) % P] + h2[q] + h2[(q + 1) % P]) / 3;
+    }
+    mean /= P;
+    int n = 0, at[16];
+    if (max > 16) max = 16;
+    while (n < max && mean > 0) {
+        int bq = -1;
+        for (int q = 0; q < P; q++) {
+            if (sm[q] < 0.5 * top || (bq >= 0 && sm[q] <= sm[bq])) continue;
+            int near = 0;
+            for (int c = 0; c < n; c++) { int d = abs(q - at[c]); if (d > P - d) d = P - d; if (d < ATT_SEP) near = 1; }
+            if (!near) bq = q;
+        }
+        if (bq < 0) break;
+        at[n] = bq;
+        int c0 = bq + ATT_EARLY, best = c0;
+        for (int d = c0 - ATT_REF; d <= c0 + ATT_REF; d++) if (s2[(d % P + P) % P] > s2[(best % P + P) % P]) best = d;
+        double t = fmod((best + 1) / 1000.0, per); if (t < 0) t += per;
+        ph[n] = t; sc[n] = sm[bq] / mean;
+        n++;
+    }
+    free(h); free(h2); free(sm); free(s2);
+    return n;
+}
+void analyzer_want_attacks(Analyzer *a) { a->want_att = 1; }
+
 void analyzer_free(Analyzer *a) {
     if (!a) return;
-    free(a->wave); free(a->env_low.v); free(a->env_hi.v); free(a->fine.v);
+    free(a->wave); free(a->env_low.v); free(a->env_hi.v); free(a->fine.v); free(a->fine_hi.v);
     keydet_free(a->kd);
     free(a);
 }

@@ -624,7 +624,7 @@ static void draw_header(const Deck *d, int y0) {
         /* how to reach BROWSE from what the user last touched (BROWSER is START in the default pad map) */
         text_fit(F_SEMI, 17, 64, y0 + 38, SCREEN_W - 370, FAINT, !g_ui.kb_hints ? "START to browse"
              : g_set.kb_hotkeys ? "ENTER to browse  \xC2\xB7  F1 shows the keys"
-             : "BROWSE from the controller  \xC2\xB7  F2 library window  \xC2\xB7  F1 keys");
+             : "BROWSE from the controller  \xC2\xB7  F2 library  \xC2\xB7  F4 Settings  \xC2\xB7  F1 keys");
         return;
     }
     text_fit(F_SEMI, 24, 64, y0 + 4, SCREEN_W - 370, TEXT, t->title[0] ? t->title : "Untitled");
@@ -685,7 +685,14 @@ static void draw_header(const Deck *d, int y0) {
     text_r(F_SEMI, 17, SCREEN_W - 8, y0 + 38, fabs(d->tempo) < 0.00005 ? DIM : TEXT, b);
     snprintf(b, sizeof b, "\xC2\xB1%.0f", d->range * 100);
     text_r(F_SEMI, 13, SCREEN_W - 8 - text_w(F_SEMI, 17, "+0.00%") - 8, y0 + 41, FAINT, b);
-    text_r(F_SEMI, 13, SCREEN_W - 8, y0 + 56, FAINT, "BPM");
+    {                                                   /* TAP BPM: the taps so far and their BPM, else "BPM" */
+        double tb = 0; int tn = deck_tap_status(d->id, g_tap_clock(), &tb);
+        if (tn < 0) text_r(F_SEMI, 13, SCREEN_W - 8, y0 + 56, LOOPC, "TAP: FINDING THE BEAT");
+        else if (tn == 1) text_r(F_SEMI, 13, SCREEN_W - 8, y0 + 56, LOOPC, "TAP 1");
+        else if (tn > 1) { snprintf(b, sizeof b, "TAP %d  %.1f", tn, tb); text_r(F_SEMI, 13, SCREEN_W - 8, y0 + 56, LOOPC, b); }
+        else text_r(F_SEMI, 13, SCREEN_W - 8, y0 + 56, FAINT, "BPM");
+    }
+    if (ui_deck_mouse()) hit(HIT_TAP, d->id, SCREEN_W - 112, y0 + 2, 108, 36);   /* the BPM number: a click taps */
 }
 
 /* Whole-track overview strip (704 x 32 at x 8), cached in a texture.
@@ -1366,7 +1373,7 @@ static void draw_hints(int y0) {
     static uint32_t ckey; static int cfs, cvalid; static float cw[2]; static char l1[640], l2[640];
     if (!cvalid || key != ckey) {
     const char *t1, *t2;
-    static const char OFF2[] = "Keyboard hotkeys OFF: only the arrows, Enter and Esc work here    F1: keyboard map (Enter there turns them on)";
+    static const char OFF2[] = "Keyboard hotkeys OFF: only the arrows, Enter and Esc work here    F4 Settings    F1 keyboard map";
     if (screen == 3 && map_keys_mode()) {             /* the mapping page, no gamepad: the keys as key_event() takes them here */
         t1 = g_set.kb_hotkeys ? "UP / DOWN choose    S MIDI learn    A twice clear MIDI" : "ARROWS UP / DOWN choose    ENTER or ESC back (saves)";
         t2 = g_set.kb_hotkeys ? "Q / O page    K, ENTER or ESC back (saves)    F1 keyboard map" : OFF2;
@@ -1379,7 +1386,7 @@ static void draw_hints(int y0) {
         else t1 = "ARROWS UP / DOWN select    LEFT / RIGHT folder up / open    ENTER or ESC close";
     } else if (g_ed.open && !g_ui.settings) {
         if (g_ui.select_held) {
-            t1 = "@SEL+  @Y snap to the kicks    @L2 / @R2 BPM \xC3\xB7" "2 / x2    @A round BPM    @UP / @DOWN zoom";
+            t1 = "@SEL+  @Y snap to the kicks    @L1 tap BPM    @L2 / @R2 BPM \xC3\xB7" "2 / x2    @A round BPM    @UP / @DOWN zoom";
             t2 = "@SEL+  @B undo all changes    @X back to automatic grid    @START quit";
         } else {
             t1 = "@DPAD L/R move grid  U/D BPM   @Y beat on playhead   @A beat 1 here   @X metronome";
@@ -1480,7 +1487,8 @@ static void draw_keymap(void) {
         { "LEFT / RIGHT", "crossfader (hold slides)" }, { "UP / DOWN", "waveform zoom" },
         { "SHIFT + LEFT / RIGHT", "load the selected song to A / B (library window too)" },
         { "SHIFT + UP", "quantize on / off" }, { "SHIFT + DOWN", "crossfader to the centre" },
-        { "ENTER", "BROWSE" }, { "F2 / F3", "library window on / off, switch window" },
+        { "ENTER", "BROWSE" }, { "F4", "Settings open / close (hotkeys on or off)" },
+        { "F2 / F3", "library window on / off, switch window" },
         { "CTRL + F", "search the library" }, { "F11", "full screen" }, { "ESC", "back (never quits)" },
     };
     int ly = y0 + 4 * (kh + gap) + 18, lh = SCREEN_H >= 700 ? 26 : 22, fs = SCREEN_W >= 900 ? 16 : 14;
@@ -1489,13 +1497,13 @@ static void draw_keymap(void) {
     for (int i = 0; i < n; i++) {
         int cx = two && i >= half ? 14 + colw : 14, cy = ly + (two ? i % half : i) * lh;
         if (cy > SCREEN_H - 2 * lh) break;
-        int live = on || i >= 6;                      /* OFF: F2 / F3, Ctrl+F, F11 and Esc still work */
+        int live = on || i >= 6;                      /* OFF: F4, F2 / F3, Ctrl+F, F11 and Esc still work */
         text(F_BOLD, fs, cx + 8, cy, live ? TEXT : FAINT, LEGEND[i][0]);
         text_fit(F_SEMI, fs, cx + 8 + (two ? 200 : 190), cy, (two ? colw : SCREEN_W - 28) - 210, live ? DIM : FAINT, LEGEND[i][1]);
     }
     text_c(F_SEMI, 13, SCREEN_W / 2, SCREEN_H - 26, FAINT, on
         ? "Hold CUE or a hot cue to hear it, let go to go back. Menus and BROWSE keep the keys in their hint bar."
-        : "Hotkeys OFF: in BROWSE, Settings and the grid editor only the arrows, Enter and Esc work.");
+        : "Hotkeys OFF: F4 opens Settings; in BROWSE, Settings and the grid editor only the arrows, Enter and Esc work.");
 }
 
 /* ---- browser ----------------------------------------------------------- */

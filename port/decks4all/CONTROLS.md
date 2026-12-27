@@ -1,4 +1,4 @@
-# Redwave — 1.3.0 (a modified decks4all)
+# Redwave — 1.3.1 (a modified decks4all)
 
 Two decks on one 720x720 screen, XDJ-style. Runs on PortMaster handhelds
 and on Windows, macOS and Linux computers (see *On a computer*).
@@ -294,6 +294,47 @@ nearest beat moves to the playhead and becomes beat 1, with the red line; the
 BPM stays. The toast says `DECK A: BEAT 1 HERE`. A_GRID_UNDO / B_GRID_UNDO
 takes the last snap back, bars included. The GATE and ROLL effects at 3/4, 2 or 4 beats
 follow the new beat 1.
+**TAP BPM (A_TAP_BPM / B_TAP_BPM; keys G and the key right of L -- `;` on a
+US keyboard, `Ñ` on a Spanish one; a click on the deck's BPM number).** For a track whose BPM came out wrong: while the deck plays, tap 8
+beats on the kick. The header shows `TAP n` and the BPM so far; a pause of
+2 s starts over, and one missed or doubled tap is let through. After the 8th
+tap Redwave looks for the exact tempo in the track itself, within 3 % of the
+taps (a fraction of a second, in the background), and puts the beats on the
+kicks near the taps, keeping beat 1 where it was as far as it can. The toast
+says `DECK A: 150.00 BPM (tapped 149.2, exact from the audio)`, or `... as
+tapped -- no clear beat in the audio` when the track gives no clear answer
+(then the tapped value, rounded to a whole BPM, is used). The tempo is a
+whole number unless the song clearly has a fractional one. The beats go on
+the kicks found in the audio: your taps only pick which beat, so taps up to
+about 0.15 beat late or early (60 ms at 150 BPM) give the same grid as taps
+on the beat. `no clear kick: beats near the taps` means there was no clear
+attack to put them on. `check the beat` means look before you trust it:
+your taps were more than 0.2 beat off the kick (80 ms at 150 BPM; the
+toast says by how much), more than 0.15 beat off with another attack nearly
+as strong on their other side, between two attacks, or a clearly stronger
+attack lies just beside the beat; use GRID SNAP on a kick if it is the wrong
+one. Taps a quarter of a beat or more off can land on the off-beat. If the track's own BPM is a much clearer
+beat than anything near your taps, nothing changes and nothing is saved:
+`TAPS NOT NEAR 126.00 -- nothing changed, tap again to force`; tap the same
+tempo again (within 1 %) on the same song within about 30 s, without
+reloading it, and it is applied as tapped (a load, GRID SNAP or GRID UNDO in
+between starts over). A forced value gets new beats and a new beat 1 too, the
+same way as any tap set. Tap at half or double
+speed and you get half or double. Not while a loop is on (turn it off
+first). It is saved like a grid you set in the editor, and GRID UNDO takes
+it back (BPM and grid) to before the first tap set, also after two sets in a
+row; on a track that had no grid it removes the saved grid. Taps go by what
+you hear, so a moved tempo fader is allowed for. A deck you hear never
+changes speed: if the other deck plays and follows this one with SYNC, it
+lets go of SYNC first and keeps its speed; a stopped deck with SYNC on
+follows the new BPM. Tapping the deck that follows: heard in the main mix
+(channel fader up, crossfader not away from it), it lets go of SYNC and
+keeps its speed (the toast says to press SYNC to line up again); not heard
+(fader down or barely open, under 10 %; crossfader away; headphones only),
+it follows with the right BPM at once. If its tempo is then past the tempo
+fader's range, the fader's end stop on that side picks it up and the tempo
+glides to the fader at 1 % a second. GRID SNAP afterwards still sets beat 1. In the grid editor:
+SELECT + L1, or T (keyboard hotkeys on); the editor's revert takes it back.
 **Hot cues (MIDI or pad actions A_HOTCUE_1..8, B_...).** On an empty pad,
 a press sets the hot cue there. On a set pad: while the deck plays, a press
 jumps there and it plays on. While the deck is stopped, the deck plays from
@@ -550,11 +591,16 @@ The file is UTF-8 JSON, one object with one object per song:
   follows the tempo fader like vinyl and the shift is added on top (as in
   Mixxx); the header's key then includes what the tempo does to the pitch.
 - **KEY RESET** puts the shift back to 0. Loading a track also starts at 0.
-- **KEY SYNC** shifts this deck into the other deck's key, or into its
-  relative major / minor (same Camelot number), whichever is the smallest
-  shift (at most 6 semitones). If a deck has no key: "KEY SYNC: no key for
-  deck A" and nothing changes. On a controller its light is on whenever the
-  two decks are in key (same key or relative), shifted or not.
+- **KEY SYNC** shifts this deck by at most 2 semitones, so the sound never
+  bends far. First choice: the other deck's key or its relative major /
+  minor (same Camelot number), the smallest shift, the same key before the
+  relative. If neither is within 2 semitones: the smallest shift that lands
+  one Camelot number away (8A next to 7A or 9A), the same letter before the
+  other letter. With both keys known one of these always fits. The toast
+  names the result, e.g. `DECK B  KEY SYNC -1  next to (deck A's 8A)`. If a
+  deck has no key, the toast says so and nothing changes. On a controller its
+  light is on whenever the two decks are within one Camelot number (same key,
+  relative, or a neighbour), shifted or not.
 - Changing the key fades over about 12 ms, so it never clicks.
 
 ## On a computer (Windows, macOS, Linux)
@@ -593,7 +639,8 @@ The file is UTF-8 JSON, one object with one object per song:
   the double-click while their deck is playing, so a song on air never
   jumps. (The crossfader curve is not named on the deck screen: Settings >
   **Crossfader curve** shows its name and shape.) **QUANT** toggles
-  quantize (red: on). Click the overview strip to jump there (outside a loop
+  quantize (red: on). A click on a deck's BPM number is a TAP BPM tap
+  (tap 8 beats while it plays). Click the overview strip to jump there (outside a loop
   it ends the loop). Drag a waveform sideways to move through the song (the
   platter: from 4 px of movement, so a click alone does nothing; it never
   flings on into a spin). Drag a song out of the library window onto a deck
@@ -609,7 +656,7 @@ The file is UTF-8 JSON, one object with one object per song:
   taken over.
   Settings > **Mouse control on the decks** turns all of this off: no deck
   buttons (the waveforms get their height back), and on the deck screen only
-  the library and gear icons react. The mixer, overview and waveforms ignore
+  the library and gear icons react (F4 opens Settings as well). The mixer, overview and waveforms ignore
   the mouse, a song dragged from the library window loads nowhere, and in
   BROWSE the wheel, clicks and right-click do nothing (the wheel would
   change the song the controller's LOAD takes). Settings and its pages still
@@ -654,6 +701,7 @@ The file is UTF-8 JSON, one object with one object per song:
   | 5 | 6 | tempo to 0 |
   | T | Y | KEY LOCK |
   | F | H | HPF LOCK |
+  | G | ; (right of L; Ñ on a Spanish keyboard) | TAP BPM (tap 8 beats) |
   | B | N | crossfader hard A / hard B |
 
   | Key | |
@@ -665,6 +713,7 @@ The file is UTF-8 JSON, one object with one object per song:
   | Shift + Down | crossfader to the centre |
   | Enter | BROWSE |
   | F1 | the keyboard map |
+  | F4 | Settings open / close (closing saves; a waiting button assignment or MIDI learn is cancelled first; works with keyboard hotkeys off too) |
   | F2 / F3 | library window on / off / focus to the other window |
   | Ctrl+F | search in the library window |
   | F11 | fullscreen |
@@ -674,7 +723,7 @@ The file is UTF-8 JSON, one object with one object per song:
   does not repeat. A held CUE or hot cue is always let go with its key, even
   if a menu opened or Shift changed meanwhile, and every held key is let go
   when the deck window loses focus. While the F1 map is shown it takes the
-  keys (only F1, Esc, F2, F3, F11 and Ctrl+F work).
+  keys (only F1, Esc, F2, F3, F4, F11 and Ctrl+F work).
 
   BROWSE, Settings, the mapping page and the grid editor keep the keys they
   had, shown in their hint bars: arrows choose, L = A (OK / change), K = B
@@ -685,8 +734,9 @@ The file is UTF-8 JSON, one object with one object per song:
 
   **Keyboard hotkeys OFF** (Settings > Keyboard hotkeys, or in the F1 map:
   Enter or a click on its HOTKEYS switch): no key changes a deck, the mixer
-  or the crossfader. On the deck screen only F1, F2, F3, F11, Ctrl+F and Esc
-  work (Enter does not open BROWSE, no toast). In BROWSE, Settings and the
+  or the crossfader. On the deck screen only F1, F2, F3, F4, F11, Ctrl+F and Esc
+  work (Enter does not open BROWSE, no toast); F4 opens Settings, where
+  Keyboard hotkeys can be turned back on. In BROWSE, Settings and the
   grid editor only the plain arrows, Enter and Esc work, no letters, digits
   or Shift: BROWSE arrows choose and open folders, Enter closes it; in
   Settings the arrows choose and change the selected row and Enter goes back;

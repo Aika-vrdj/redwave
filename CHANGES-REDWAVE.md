@@ -13,10 +13,111 @@ controller.
 For the details, see `docs/ARCHITECTURE.md` (how it works) and
 `port/decks4all/CONTROLS.md` (how to use it).
 
+## Redwave 1.3.1 (2026-12-27)
+
+The first Redwave release published as a download. It includes 1.3.0 and
+everything before it.
+
+### TAP BPM
+- **Fix a wrong BPM by tapping.** New actions A_TAP_BPM / B_TAP_BPM (in the
+  mapping list next to GRID SNAP / GRID UNDO; no default button), keys **G**
+  (deck A) and the key right of **L** (deck B: `;` on a US keyboard, `Ñ` on
+  a Spanish one), a click on the deck's BPM number (mouse
+  control on), and in the grid editor SELECT + L1 or **T**. Tap 8 beats while
+  the deck plays; the header shows `TAP n` and the BPM so far. A 2 s pause
+  starts over; one missed or doubled tap is let through. Redwave then finds
+  the exact tempo in the track within 3 % of the taps (in the background,
+  well under a second) and puts the beats on the kicks near the taps,
+  keeping beat 1 as close to the old one as it can. When the audio has no
+  clear beat there, the tapped value is used and the toast says so. Half or
+  double taps give half or double. Saved like an editor grid; GRID UNDO
+  restores the BPM and grid from before the first tap set (two sets in a row
+  are one step back; a track with no grid before loses its `.grid`). Not
+  while a loop is on (the toast says to turn it off). *Why:* during a live
+  set three tracks came out at 124, 250 and 120.7 BPM instead of 150, and
+  there was no quick fix.
+- **Sloppy taps never break a good grid.** When the track's own BPM is a much
+  clearer beat than anything near the taps, nothing changes and nothing is
+  saved: `TAPS NOT NEAR 126.00 -- nothing changed, tap again to force`. Tap
+  the same tempo again (within 1 %) on the same song, within about 30 s and
+  without reloading it, and it is applied as tapped; a load, GRID SNAP or
+  GRID UNDO in between starts over. *Why:* in
+  testing, a 126 BPM track tapped badly at 131 turned a correct grid into
+  131.39.
+- **The beats land on the kicks, not on the taps.** Where the beats go is
+  found in the audio near the taps (64 beats), over the whole beat, without
+  the taps; the taps only choose which attack is the beat (the nearest clear
+  one) and which beat is which. Taps up to about 0.15 beat late or early
+  (60 ms at 150 BPM), steady or drifting, give the same grid as taps on the
+  beat. In a breakdown with no clear attack near the taps, the whole track's
+  attacks within a quarter beat are used, leaving out a weak one just beside
+  a stronger one (a 16th); with none there, the whole track's nearest clear
+  kick however far, and only with no clear attack at all are the beats
+  placed near the taps as before (`no clear kick: beats near the taps`).
+  The toast says `the taps were +90 ms off the kicks: check the beat` when
+  the taps were more than 0.2 beat from the kick (80 ms at 150 BPM), more
+  than 0.15 beat with another attack nearly as strong (0.85 x) on the taps'
+  other side within 0.4 beat, or between two attacks,
+  and `a stronger attack beside the beat: check the beat` when a clearly
+  stronger attack lies within 0.3 beat: then look, and GRID SNAP a kick if
+  it is the wrong one. Taps a quarter of a beat or more off can land on the
+  off-beat. A forced value gets new beats and a new beat 1 too, the same
+  way. *Why:* in a test with real taps the BPM was right but the
+  beats landed 20-50 ms late, and two tap sets 3 s apart disagreed by 30
+  ms: each beat took the steepest rise of the 1 ms energy within 40 ms of
+  the taps, and with a loud bass that energy ripples with the waveform, so
+  the median stayed wherever the taps were. Then in testing, a 150 BPM track
+  with taps 60-80 ms late got its beats on a weak 16th, 100 ms late, with no
+  warning. At first every set more than 0.15 beat off warned, and in testing
+  that was most correct sets 55-70 ms late (real taps often run 30-60 ms
+  late); in the tests every wrong pick past 0.15 beat had a rival on the
+  taps' other side or was past 0.2 beat (a 170 BPM track, taps +94 ms: 0.187
+  beat from the off-beat it chose, the kick on the other side).
+- **Tapped tempos are whole numbers unless the audio clearly says
+  otherwise.** The whole BPM nearest the audio's answer wins unless the
+  fractional one folds clearly better over the whole song; a half BPM needs
+  the same evidence as any other fraction. With no clear beat the tapped
+  value is rounded too (also when forced). *Why:* a short intro without a
+  kick came out at 149.71 instead of 150 in 8 of 18 tap sets.
+  Real fractional songs (137.98, 140.078, 142.012, 130.233 ...) keep their
+  tempo.
+- **No deck you hear changes speed.** The tapped deck keeps its speed (the
+  tempo fader is allowed for). A playing deck that follows the tapped one
+  with SYNC lets go of SYNC first and keeps its speed; a stopped synced deck
+  follows the new BPM. Tapping the deck that follows: if it is heard in the
+  main mix (channel fader and crossfader, the on-air rule) it lets go of SYNC
+  and keeps its speed, with a toast to press SYNC to line up again; if it is
+  not heard (fader down or barely open -- under 10 % --, crossfader away,
+  headphones only) it follows with the right BPM at once. When it lets go
+  with its tempo past the tempo fader's range (the phase lock's share is
+  kept), the fader's end stop on that side picks up, and the tempo glides to
+  the fader at 1 % a second instead of stepping.
+
+### KEY SYNC
+- **At most 2 semitones.** First the same or relative key if it is within
+  2 semitones, else the nearest key one Camelot number away (the same letter
+  before the other letter). The toast names the result. The KEY SYNC light
+  is on while the decks are within one Camelot number. *Why:* up to 6
+  semitones (2A against 8B gave -6) sounded bent and wobbly on air.
+
+### Keyboard
+- **F4 opens and closes Settings**, also with keyboard hotkeys off (closing
+  saves, as Esc does; on the mapping page a button assignment or MIDI learn
+  that is waiting is cancelled first, then the mapping is saved). Shown in the F1 map, the hotkeys-off hint line and the
+  Settings row. *Why:* with hotkeys off there was no way into Settings from
+  the keyboard, so hotkeys could not be turned back on without the mouse.
+
+### Log
+- One `key:` line per key action (KEY SYNC, up, down, reset, key lock,
+  RESET SYNC): deck, own and effective key, the other deck's key, shift
+  before and after, playing or not. TAP BPM logs taps, tapped BPM, the
+  audio's BPM, the old BPM and both decks' tempo before and after.
+
 ## Redwave 1.3.0 (2026-12-22)
 
-The first release published on GitHub. The versions below it were used on
-stream but never published as downloads; 1.3.0 includes all of them.
+Its source was published on GitHub, but it was never offered as a
+download; 1.3.1 includes it. The versions below it were used on stream but
+never published; 1.3.0 includes all of them.
 
 ### Library
 - **Your own song ratings.** The library window's RATING column is there for

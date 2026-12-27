@@ -1,4 +1,4 @@
-Redwave 1.3.0 (a modified decks4all 1.0) -- Windows (64-bit, Windows 10 or 11)
+Redwave 1.3.1 (a modified decks4all 1.0) -- Windows (64-bit, Windows 10 or 11)
 by Kim Schultz  ·  @kimschultz.jpg  ·  kimschultz.com.br
 Modified for Redwave by Aika, 2026. Not affiliated with or endorsed by the
 original author.
@@ -12,8 +12,8 @@ RUN
   track in it) onto the window; it is remembered.
   Sound: pick the output (and a headphone output for cueing, if you have one)
   in Settings > Audio routing & headphone cue. F2 opens the library window.
-  Settings: click the gear under the crossfader; or on the keyboard press
-  Enter (BROWSE), then P; on a gamepad START, then R2.
+  Settings: click the gear under the crossfader, or press F4 (also with the
+  keyboard hotkeys off); on a gamepad START, then R2.
   In the browser, D-pad / arrow RIGHT opens a folder and LEFT goes up a
   folder, so you can reach music anywhere on your disks.
   Command line: "redwave.exe" [--size WxH] [--fullscreen] [folder]
@@ -60,6 +60,6 @@ FILES
 LICENSE
   Redwave is free software under the GNU GPL, version 3 or later (see LICENSE).
   The complete source code: https://github.com/Aika-vrdj/redwave
-  (this release: tag v1.3.0, also as a source archive on its Releases page).
+  (this release: tag v1.3.1, also as a source archive on its Releases page).
   Built-in parts and their licences: THIRD_PARTY.md, LICENSE-SDL2.txt,
   LICENSE.font-barlow.txt and LICENSE-MinGW-w64-runtime.txt.

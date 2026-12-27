@@ -211,6 +211,8 @@ static const struct { const char *key, *name; int deck, cont, hide; } ACT[NACT] 
     [ACT_BFX_CH3]       = { "BFX_CH3", "Beat FX  channel switch: 1&2 note (note on / off)", -1, 0, 1 },
     [ACT_BFX_ON_3]      = { "BFX_ON_3", "Beat FX  ON / OFF (third note)", -1, 0, 1 },
     [ACT_BFX_RELEASE_3] = { "BFX_RELEASE_3", "Beat FX  RELEASE FX (third note)", -1, 0, 1 },
+    [ACT_A_TAP_BPM]     = { "A_TAP_BPM", "Deck A  TAP BPM (tap 8 beats: fixes a wrong BPM)", 0, 0 },
+    [ACT_B_TAP_BPM]     = { "B_TAP_BPM", "Deck B  TAP BPM (tap 8 beats: fixes a wrong BPM)", 1, 0 },
 };
 
 /* Beat FX defaults: the Pioneer DDJ-FLX4's BEAT FX section (from the Mixxx DDJ-FLX4 mapping).
@@ -281,7 +283,7 @@ static const int MENU_ORDER[] = {
     ACT_A_VOL, ACT_A_TRIM, ACT_A_EQ_HI, ACT_A_EQ_MID, ACT_A_EQ_LOW, ACT_A_EQ_RESET,
     ACT_A_KILL_HI, ACT_A_KILL_MID, ACT_A_KILL_LOW, ACT_A_FX, ACT_A_HPF,
     ACT_A_JOG, ACT_A_JOG_TOP, ACT_A_JOG_SEARCH, ACT_A_JOG_TOUCH, ACT_A_BRAKE,
-    ACT_A_GRID_SNAP, ACT_A_GRID_UNDO,
+    ACT_A_GRID_SNAP, ACT_A_GRID_UNDO, ACT_A_TAP_BPM,
     ACT_B_CUE, ACT_B_PLAY, ACT_B_PFL,
     ACT_B_SYNC, ACT_B_SYNC_RESET, ACT_B_BPM_UP, ACT_B_BPM_DOWN, ACT_B_TEMPO, ACT_B_TEMPO0,
     ACT_B_JUMP_BACK, ACT_B_JUMP_BACK_8, ACT_B_JUMP_FWD_8, ACT_B_JUMP_FWD,
@@ -293,7 +295,7 @@ static const int MENU_ORDER[] = {
     ACT_B_VOL, ACT_B_TRIM, ACT_B_EQ_HI, ACT_B_EQ_MID, ACT_B_EQ_LOW, ACT_B_EQ_RESET,
     ACT_B_KILL_HI, ACT_B_KILL_MID, ACT_B_KILL_LOW, ACT_B_FX, ACT_B_HPF,
     ACT_B_JOG, ACT_B_JOG_TOP, ACT_B_JOG_SEARCH, ACT_B_JOG_TOUCH, ACT_B_BRAKE,
-    ACT_B_GRID_SNAP, ACT_B_GRID_UNDO,
+    ACT_B_GRID_SNAP, ACT_B_GRID_UNDO, ACT_B_TAP_BPM,
     ACT_SMP_1, ACT_SMP_2, ACT_SMP_3, ACT_SMP_4, ACT_SMP_5, ACT_SMP_6, ACT_SMP_7, ACT_SMP_8,
     ACT_SMP_9, ACT_SMP_10, ACT_SMP_11, ACT_SMP_12, ACT_SMP_13, ACT_SMP_14, ACT_SMP_15, ACT_SMP_16,
     ACT_SMP_BANK_NEXT, ACT_SMP_BANK_PREV, ACT_SMP_BANK_1, ACT_SMP_BANK_2, ACT_SMP_BANK_3, ACT_SMP_BANK_4,
@@ -414,6 +416,7 @@ static void action_down(int a) {
     case ACT_B_JOG_TOUCH: deck_jog_touch(B, 1); break;
     case ACT_A_GRID_SNAP: deck_grid_snap(0); break;   case ACT_B_GRID_SNAP: deck_grid_snap(1); break;
     case ACT_A_GRID_UNDO: deck_grid_undo(0); break;   case ACT_B_GRID_UNDO: deck_grid_undo(1); break;
+    case ACT_A_TAP_BPM: deck_tap_bpm(0); break;       case ACT_B_TAP_BPM: deck_tap_bpm(1); break;
     case ACT_BROWSE_UP: helper_step(-1); break;
     case ACT_BROWSE_DOWN: helper_step(+1); break;
     case ACT_BROWSE_ENTER: browse_open(); break;
@@ -503,6 +506,37 @@ static void action_rel(int a, int delta) {
 typedef struct { int known, picked, hinted, have_prev, held; float f; double set, range; } TempoPick;   /* f: the fader's last position, -1..1 */
 static TempoPick g_tpick[2];
 
+/* A deck can let go of SYNC with its tempo beyond the fader's range (TAP BPM keeps the exact
+ * speed, the phase lock's share included). The fader's end stop on that side then counts as
+ * picking up, and the tempo glides to the fader's value (TGLIDE_RATE, inaudible) instead of
+ * stepping; fader moves during the glide only move its goal. Stopped by SYNC or a deck that
+ * follows. Clock: g_tap_clock (the test clock in test mode). */
+#define TGLIDE_RATE 0.01                               /* tempo per second (1 %/s) */
+static struct { int on; double goal, last, at; } g_tglide[2];   /* at: the tempo the glide last set */
+static void tempo_glide_poll(void) {
+    double now = g_tap_clock();
+    for (int k = 0; k < 2; k++) {
+        if (!g_tglide[k].on) continue;
+        Deck *d = &g_eng.deck[k];
+        double dt = now - g_tglide[k].last; g_tglide[k].last = now;
+        if (dt < 0) dt = 0; if (dt > 0.1) dt = 0.1;
+        engine_lock();
+        int stop = d->sync || deck_sync_held(d) || fabs(d->tempo - g_tglide[k].at) > 1e-9, done = 0;   /* SYNC, or moved by something else */
+        if (!stop) {
+            double diff = g_tglide[k].goal - d->tempo, st = TGLIDE_RATE * dt;
+            if (fabs(diff) <= st) { d->tempo = g_tglide[k].goal; done = 1; }
+            else d->tempo += diff > 0 ? st : -st;
+        }
+        double tnow = d->tempo; g_tglide[k].at = tnow;
+        engine_unlock();
+        g_tpick[k].set = tnow; g_tpick[k].range = d->range;
+        if (stop || done) {
+            g_tglide[k].on = 0;
+            od2_log("mapping: tempo fader %c glide %s at %+.3f%%", 'A' + k, stop ? "stopped (SYNC or another tempo change)" : "done", tnow * 100);
+        }
+    }
+}
+
 static void tempo_fader(Deck *d, int k, int v) {
     float f = (v - 64) / 63.f; if (abs(v - 64) <= 1) f = 0; if (f < -1) f = -1;
     double want = f * d->range, cur = d->tempo, diff = want - cur, near = 0.02 * d->range;
@@ -530,9 +564,11 @@ static void tempo_fader(Deck *d, int k, int v) {
         p->picked = 0; p->have_prev = 0; p->hinted = 0;
         od2_log("mapping: tempo fader %c not picked up (tempo %+.3f%%)", 'A' + k, cur * 100);
     }
+    int beyond = fabs(cur) > d->range + 1e-9;          /* SYNC let go with the tempo outside the range */
     if (!p->picked) {
         int crossed = p->have_prev && ((pf * d->range < cur) != (want < cur));
-        if (!crossed && fabs(diff) > near) {
+        int stop = beyond && ((f >= 1 && cur > 0) || (f <= -1 && cur < 0));   /* the end stop on that side picks up */
+        if (!crossed && !stop && fabs(diff) > near) {
             p->have_prev = 1;
             if (!p->hinted) {
                 p->hinted = 1;
@@ -542,7 +578,13 @@ static void tempo_fader(Deck *d, int k, int v) {
             return;
         }
         p->picked = 1;
-        od2_log("mapping: tempo fader %c picked up at %+.3f%%", 'A' + k, want * 100);
+        od2_log("mapping: tempo fader %c picked up at %+.3f%%%s", 'A' + k, want * 100, beyond ? " (from outside the range: it glides there)" : "");
+    }
+    if (beyond || g_tglide[k].on) {                    /* glide, no step (tempo_glide_poll) */
+        if (!g_tglide[k].on) { g_tglide[k].on = 1; g_tglide[k].last = g_tap_clock(); g_tglide[k].at = d->tempo; }
+        g_tglide[k].goal = want;
+        p->set = d->tempo; p->range = d->range;
+        return;
     }
     deck_tempo_nudge(d, want - d->tempo);
     p->set = d->tempo; p->range = d->range;
@@ -914,6 +956,7 @@ int mapping_run_action(const char *key, int value) {
 
 /* returns the number of MIDI bytes handled (the main loop treats them as input) */
 int mapping_midi_poll(void) {
+    tempo_glide_poll();
     double now = now_seconds();
     if (g_mfd < 0) {
         if (now - g_mscan > 2.0) { g_mscan = now; midi_open(); }

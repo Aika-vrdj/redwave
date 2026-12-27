@@ -50,7 +50,7 @@ void settings_value(int i, char *b, size_t n) {
     case SET_PLAYQ: snprintf(b, n, "%s", g_set.play_quant ? "ON (lines up with the playing deck)" : "OFF"); break;
     case SET_BRAKE: if (g_set.brake_ms) snprintf(b, n, "%d ms", g_set.brake_ms); else snprintf(b, n, "OFF (instant stop)"); break;
     case SET_LEDS: snprintf(b, n, "%s", g_set.midi_leds ? "ON" : "OFF"); break;
-    case SET_KBHOT: snprintf(b, n, "%s", g_set.kb_hotkeys ? "ON (F1 shows the keys)" : "OFF (keys only in menus)"); break;
+    case SET_KBHOT: snprintf(b, n, "%s", g_set.kb_hotkeys ? "ON (F1 shows the keys)" : "OFF (F4 Settings, F1 keys)"); break;
     case SET_MOUSE: snprintf(b, n, "%s", g_set.mouse_decks ? "ON (deck buttons)" : "OFF (controller only)"); break;
     case SET_BPM_RANGE:
         if (!g_set.bpm_range) snprintf(b, n, "AUTO");

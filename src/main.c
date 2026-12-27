@@ -358,6 +358,7 @@ static void editor_press(int b) {
         case B_B:  editor_revert(); ui_toast("GRID: back to how it was"); break;
         case B_X:  editor_auto(); break;
         case B_Y:  editor_snap_to_hit(); break;
+        case B_L1: deck_tap_bpm(2); break;            /* TAP BPM (also T on the keyboard) */
         case B_UP: case B_DOWN: {
             int z = 2;
             for (int i = 0; i < 5; i++) if (fabsf(ED_ZOOMS[i] - g_ed.zoom) < 0.01f) z = i;
@@ -521,7 +522,7 @@ const KeyBind KEY_LAYOUT[] = {
     { SDL_SCANCODE_E, 0, ACT_A_LOOP_HALF, "LOOP \xC3\xB7" "2" }, { SDL_SCANCODE_R, 0, ACT_A_LOOP_X2, "LOOP x2" },
     { SDL_SCANCODE_T, 0, ACT_A_KEYLOCK, "KEY LOCK" },
     { SDL_SCANCODE_A, 0, ACT_A_CUE, "CUE" }, { SDL_SCANCODE_S, 0, ACT_A_PLAY, "PLAY" }, { SDL_SCANCODE_D, 0, ACT_A_PFL, "PHONES" },
-    { SDL_SCANCODE_F, 0, ACT_A_HPF, "HPF LOCK" },
+    { SDL_SCANCODE_F, 0, ACT_A_HPF, "HPF LOCK" }, { SDL_SCANCODE_G, 0, ACT_A_TAP_BPM, "TAP BPM" },
     { SDL_SCANCODE_Z, 0, ACT_A_JUMP_BACK, "-16" }, { SDL_SCANCODE_X, 0, ACT_A_JUMP_BACK_8, "-8" },
     { SDL_SCANCODE_C, 0, ACT_A_JUMP_FWD_8, "+8" }, { SDL_SCANCODE_V, 0, ACT_A_JUMP_FWD, "+16" },
     { SDL_SCANCODE_B, 0, ACT_XF_A, "CUT A" },
@@ -532,7 +533,7 @@ const KeyBind KEY_LAYOUT[] = {
     { SDL_SCANCODE_O, 0, ACT_B_LOOP_HALF, "LOOP \xC3\xB7" "2" }, { SDL_SCANCODE_P, 0, ACT_B_LOOP_X2, "LOOP x2" },
     { SDL_SCANCODE_Y, 0, ACT_B_KEYLOCK, "KEY LOCK" },
     { SDL_SCANCODE_J, 0, ACT_B_CUE, "CUE" }, { SDL_SCANCODE_K, 0, ACT_B_PLAY, "PLAY" }, { SDL_SCANCODE_L, 0, ACT_B_PFL, "PHONES" },
-    { SDL_SCANCODE_H, 0, ACT_B_HPF, "HPF LOCK" },
+    { SDL_SCANCODE_H, 0, ACT_B_HPF, "HPF LOCK" }, { SDL_SCANCODE_SEMICOLON, 0, ACT_B_TAP_BPM, "TAP BPM" },
     { SDL_SCANCODE_M, 0, ACT_B_JUMP_BACK, "-16" }, { SDL_SCANCODE_COMMA, 0, ACT_B_JUMP_BACK_8, "-8" },
     { SDL_SCANCODE_PERIOD, 0, ACT_B_JUMP_FWD_8, "+8" }, { SDL_SCANCODE_SLASH, 0, ACT_B_JUMP_FWD, "+16" },
     { SDL_SCANCODE_N, 0, ACT_XF_B, "CUT B" },
@@ -701,6 +702,9 @@ static int deck_mouse_press(const UiHit *h, int x, int y, int button, int clicks
         }
         return 1;
     }
+    case HIT_TAP:                                    /* a click on the deck's BPM: TAP BPM */
+        if (!right) { od2_log("mouse: deck %c BPM -> %s", 'A' + h->a, h->a ? "B_TAP_BPM" : "A_TAP_BPM"); mapping_act_down(h->a ? ACT_B_TAP_BPM : ACT_A_TAP_BPM); }
+        return 1;
     case HIT_WAVE:
         if (right) return 1;
         g_md.on = 1; g_md.kind = h->kind; g_md.k = h->a; g_md.button = button; g_md.x = g_md.x0 = x; g_md.y = y;
@@ -818,6 +822,27 @@ static void mouse_wheel(int dy) {
     }
 }
 
+/* F4: Settings open / close from any screen, whatever Keyboard hotkeys and Mouse control say
+ * (with hotkeys off it is the keyboard's only way in). Closing is as Esc / B: a sub page saves
+ * on the way out (the mapping page also ends a wait for a button or a MIDI learn), then Settings
+ * saves. Over BROWSE or the grid editor it opens on top and closes back to them. */
+static void settings_key_f4(void) {
+    if (g_mclr.act) { od2_log("mapping: MIDI clear for %s not confirmed (F4)", mapping_action_key(g_mclr.act)); map_clear_cancel(); }
+    if (g_ui.keymap) g_ui.keymap = 0;                  /* the F1 map gives way */
+    if (!g_ui.settings) {
+        g_ui.settings = 1; g_ui.sub = 0;
+        od2_log("keys: F4 opened Settings%s", g_set.kb_hotkeys ? "" : " (hotkeys off)");
+        return;
+    }
+    /* as Esc: a button assignment or MIDI learn that waits is cancelled first (no key gets
+     * assigned), then each page's own back (it saves, as the mapping page's), then close */
+    if (g_ui.sub == 1 && g_ui.map_wait) { g_ui.map_wait = 0; od2_log("keys: F4 cancelled the button assignment"); }
+    if (g_ui.sub == 1 && mapping_midi_learning() > 0) { mapping_midi_learn(-1); od2_log("keys: F4 cancelled MIDI learn"); }
+    for (int i = 0; i < 6 && g_ui.sub; i++) settings_press(B_B);
+    settings_close();
+    od2_log("keys: F4 closed Settings (saved)");
+}
+
 /* one key of the deck window (also the tests' key= commands) */
 static void key_event(int down, int sc, SDL_Keycode sym, int mod, int repeat) {
     if (repeat || sc <= 0 || sc >= SDL_NUM_SCANCODES) return;
@@ -836,6 +861,9 @@ static void key_event(int down, int sc, SDL_Keycode sym, int mod, int repeat) {
     case SDLK_F1: if (g_mclr.act) { od2_log("mapping: MIDI clear for %s not confirmed (F1)", mapping_action_key(g_mclr.act)); map_clear_cancel(); }
         g_ui.keymap = !g_ui.keymap; od2_log("keys: keyboard map %s", g_ui.keymap ? "shown" : "closed"); return;
     case SDLK_F2: helper_toggle(); return;             /* desktop: the helper window on / off */
+    case SDLK_F4:                                      /* Settings open / close, hotkeys on or off (Alt+F4 stays the window's) */
+        if (mod & (KMOD_ALT | KMOD_CTRL | KMOD_GUI)) return;
+        settings_key_f4(); return;
     case SDLK_F3: helper_focus_switch(); return;       /* keyboard focus to the helper window (shows it) */
     case SDLK_F11:                                     /* desktop: fullscreen on / off */
         if (g_desktop && g_deck_win)
@@ -875,6 +903,7 @@ static void key_event(int down, int sc, SDL_Keycode sym, int mod, int repeat) {
         if (b >= 0) { g_key_btn[sc] = b + 1; press(b); }   /* the pad map: crossfader, zoom, BROWSE */
         return;
     }
+    if (sc == SDL_SCANCODE_T && !other && !shift && g_ed.open && !g_ui.settings) { deck_tap_bpm(2); return; }   /* the grid editor: TAP BPM */
     int b = -1;                                        /* menus and BROWSE: the keys as pad buttons, as before */
     switch (sym) {
     case SDLK_a: b = B_Y; break; case SDLK_s: b = B_X; break;
@@ -1267,6 +1296,47 @@ static void screenshot(const char *path) {
 
 /* keytest=LIST[|DUMP]: key detection on every file in LIST (one path per line), timed;
  * DUMP gets the summed spectra for tuning the detector offline. Reads audio only. */
+/* keysyncall: KEY SYNC on deck B against deck A for all 24 x 24 key pairs, key lock on (B at
+ * tempo 0) and off (B at +6 %, about +1 semitone by the tempo; A at -3 %), on the tracks
+ * loaded. Checks: a shift for every pair, within +-2; the light on afterwards; no shift of a
+ * better kind (same / relative, then next number same letter, then other letter) or a smaller
+ * one of the same kind left out. The keys and tempos are put back. */
+static void key_sync_check_all(void) {
+    Deck *A = &g_eng.deck[0], *B = &g_eng.deck[1];
+    if (!A->track || !B->track) { od2_log("keysyncall: needs a track on both decks"); return; }
+    int ka = atomic_load(&A->track->key_id), kb = atomic_load(&B->track->key_id);
+    int lka = A->keylock, lkb = B->keylock; double ta = A->tempo, tb = B->tempo; int sa = A->key_shift, sb = B->key_shift;
+    int bad = 0, hist[2][5] = { { 0 } }, cls_n[2][4] = { { 0 } };
+    for (int lock = 1; lock >= 0; lock--) {
+        engine_lock();
+        A->keylock = B->keylock = lock; A->tempo = lock ? 0 : -0.03; B->tempo = lock ? 0 : 0.06; A->key_shift = 0;
+        engine_unlock();
+        for (int x = 1; x <= 24; x++) for (int y = 1; y <= 24; y++) {
+            atomic_store(&B->track->key_id, x); atomic_store(&A->track->key_id, y);
+            engine_lock(); B->key_shift = 0; engine_unlock();
+            int s = deck_key_sync(B), on = deck_key_matched(B), ko = deck_key_effective(A);
+            int tsemi = (int)lround(deck_key_semis(B) - B->key_shift), base = key_transpose(x, tsemi);
+            int cls = s == -99 ? -1 : key_sync_class(key_transpose(base, s), ko);
+            int tier = cls < 0 ? 9 : cls <= 1 ? 0 : cls - 1, ok = s != -99 && abs(s) <= 2 && on && cls >= 0;
+            for (int t2 = -2; t2 <= 2 && ok; t2++) {      /* nothing better left out */
+                int c2 = key_sync_class(key_transpose(base, t2), ko), tr2 = c2 < 0 ? 9 : c2 <= 1 ? 0 : c2 - 1;
+                if (tr2 < tier || (tr2 == tier && abs(t2) < abs(s))) ok = 0;
+            }
+            if (!ok) { bad++; od2_log("keysyncall: FAIL lock %d B %s vs A %s (heard %s): shift %d class %d light %d", lock, key_text(x), key_text(y), key_text(ko), s, cls, on); }
+            else { hist[lock][s + 2]++; cls_n[lock][cls]++; }
+        }
+    }
+    engine_lock();
+    A->keylock = lka; B->keylock = lkb; A->tempo = ta; B->tempo = tb; A->key_shift = sa; B->key_shift = sb;
+    engine_unlock();
+    atomic_store(&A->track->key_id, ka); atomic_store(&B->track->key_id, kb);
+    for (int lock = 1; lock >= 0; lock--)
+        od2_log("keysyncall: key lock %s: shifts -2 %d, -1 %d, 0 %d, +1 %d, +2 %d | same %d, relative %d, next same letter %d, next other letter %d",
+                lock ? "on" : "off", hist[lock][0], hist[lock][1], hist[lock][2], hist[lock][3], hist[lock][4],
+                cls_n[lock][0], cls_n[lock][1], cls_n[lock][2], cls_n[lock][3]);
+    od2_log("keysyncall: %d of %d pairs failed", bad, 2 * 576);
+}
+
 static void key_test(const char *arg) {
     char list[1024], dump[1024] = "";
     str_copy(list, sizeof list, arg);
@@ -1428,8 +1498,10 @@ static void run_cmd(const char *c) {
         else if (IS("keydown")) deck_key_shift(d, -1);
         else if (IS("keyreset")) deck_key_reset(d);
         else if (IS("keysync")) deck_key_sync(d);
+        else if (IS("tap")) deck_tap_bpm(d->id);
         else if (IS("keyshift")) deck_key_shift(d, (int)v - d->key_shift);
         else if (IS("tempo")) deck_tempo_nudge(d, v - d->tempo);
+        else if (IS("rawtempo")) { engine_lock(); d->sync = 0; d->pll = 1; d->tempo = v; engine_unlock(); }   /* as SYNC let go past the range */
         else if (IS("jog")) d->jog = (float)v;
         else if (IS("filter")) { d->filter = (float)v; d->fx_amt[0] = v > 0 ? (float)v : 0; d->fx_amt[1] = v < 0 ? (float)-v : 0; }
         else if (IS("vol")) d->volume = (float)v;
@@ -1599,6 +1671,21 @@ static void run_cmd(const char *c) {
     else if (IS("fxBd")) g_eng.fx_type[1][1] = g_set.fx[1][1] = (int)v;
     else if (IS("hpfA")) deck_hpf_toggle(&g_eng.deck[0]);
     else if (IS("hpfB")) deck_hpf_toggle(&g_eng.deck[1]);
+    else if (IS("edtap")) deck_tap_bpm(2);             /* TAP BPM in the grid editor */
+    else if (IS("edplay")) editor_toggle_play();
+    else if (IS("tapwait")) {                         /* real time until the TAP BPM searches are done and applied */
+        double t0 = now_seconds();
+        for (;;) { tap_poll(); int busy = 0; for (int k = 0; k < 3; k++) if (deck_tap_status(k, g_test_now, NULL) < 0) busy = 1;
+                   if (!busy || now_seconds() - t0 > 30) break; SDL_Delay(5); }
+        od2_log("tapwait: %.2f s", now_seconds() - t0);
+    }
+    else if (IS("gridlog")) for (int k = 0; k < 2; k++) {   /* grid, tempo and speed of both decks */
+        const Deck *dd = &g_eng.deck[k];
+        od2_log("gridlog: %c %.4f BPM first beat %.4f s | tempo %+.4f%% speed %.5f pll %.5f sync %d playing %d loop %d | pos %.3f s",
+                'A' + k, dd->track ? dd->track->bpm : 0, dd->track ? dd->track->first_beat : 0, dd->tempo * 100, dd->cur_speed, dd->pll,
+                dd->sync, dd->playing, dd->loop_on, dd->track ? dd->pos / dd->track->rate : 0);
+    }
+    else if (IS("keysyncall")) key_sync_check_all();  /* KEY SYNC on every key pair, key lock on and off */
     else if (IS("bench")) {
 #ifdef OD2_WRAP
         { extern void wrap_report(int); wrap_report(1); }
@@ -1905,8 +1992,10 @@ static SDL_Keycode test_sym(SDL_Scancode sc) {
     }
 }
 
+static double test_clock(void) { return g_test_now; }
 static int run_test(void) {
     SDL_Init(0);
+    g_tap_clock = test_clock;                         /* taps are timed on the test's clock */
     { int w = 720, h = 720; env_res(&w, &h); screen_pick(w, h); }
     setup_paths(NULL);
     engine_open(envi("OD2_RATE", 44100), envi("OD2_BLOCK", 512), 1);
@@ -2019,6 +2108,7 @@ static int run_test(void) {
         mouse_watch(t);                               /* as the app's frame loop: a page opened lets the mouse go */
         if (g_fake_on) continuous((float)((double)blk / g_eng.rate));   /* stick tests: run the stick handling */
         apply_pending_cues();                         /* as the app's frame loop does */
+        tap_poll();
         nowplaying_poll(t);
         deck_sync_poll();
         pq_log_poll();
@@ -2353,6 +2443,7 @@ int main(int argc, char **argv) {
         helper_poll(now);                              /* re-sort the song list when BPMs arrive */
         apply_pending_cues();
         editor_poll();
+        tap_poll();                                    /* TAP BPM: a finished search is applied */
         const char *m = deck_message(); if (m) ui_toast("%s", m);
 
         ui_draw(r);

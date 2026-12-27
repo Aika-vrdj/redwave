@@ -680,14 +680,22 @@ file name, and `nowplaying.json` / `history.jsonl` carry the same names.
   KEY column shows it in the deck colour on a row loaded on a deck when it
   differs from the track key. now-playing and history are unchanged.
 - **Actions** (no default buttons): `A_KEY_UP` / `A_KEY_DOWN` (+-1, range
-  +-12), `A_KEY_RESET`, `A_KEY_SYNC`, and the same for B. KEY SYNC shifts that
-  deck so its effective key equals the other deck's, or its relative major /
-  minor (same Camelot number); the smallest shift within +-6 wins, at the same
-  size the same key beats the relative one, then down beats up. An unknown key
-  on either deck: a toast `KEY SYNC: no key for deck X`, nothing changes.
-  The KEY SYNC light (generic feedback) is lit while the two decks' effective
-  keys are compatible (same Camelot number), shifted or not, so "already in
-  key" shows too; up / down / reset have no light.
+  +-12), `A_KEY_RESET`, `A_KEY_SYNC`, and the same for B. KEY SYNC
+  (`key_sync_choose()`, 1.3.1) only looks at shifts within +-2 semitones
+  (`KEY_SYNC_MAX`; a shift of n moves 7n Camelot steps). Classes
+  (`key_sync_class()`): 0 same key, 1 relative (same number), 2 next number,
+  same letter, 3 next number, other letter. Best class tier first (0 and 1
+  together, then 2, then 3), then the smallest shift, then same before
+  relative, then down before up. With two known keys some shift always fits
+  (the offsets {0, +-2, +-5} and their neighbours cover all 12 numbers). An
+  unknown key on either deck: a toast, nothing changes, return -99. The
+  KEY SYNC light and `deck_key_matched()` are on while `key_sync_class()` of
+  the two effective keys is >= 0, shifted or not; up / down / reset have no
+  light. `key_compatible()` (same number) is kept but no longer used. Every
+  key action logs one `key:` line (`key_action_log()`): deck, action, own
+  and effective key, the other deck's effective key, shift before and after,
+  key lock, playing or not. The test command `keysyncall` checks all 24 x 24
+  pairs with key lock on and off.
 - **RESET SYNC** (`deck_sync_reset()`, keys.c; `A_SYNC_RESET` / `B_SYNC_RESET`,
   one-shot, no light): sync 0, pll 1, tempo 0 and key shift 0 in one
   `engine_lock` (the SYNC off / TEMPO 0 and KEY RESET writes; de-click and the
@@ -1084,6 +1092,90 @@ identical unless you meant to change it. Then look at 640x480 and
 | `OD2_LOG_STDERR=1` | desktop: log to the terminal instead of `log.txt` |
 | `OD2_DEBUG_TEMPO=1` | prints the tempo decisions (octave check) for each analysed track |
 | `OD2_DUMP_ONSET=FILE` | writes the onset curves of the analysed track (research tool) |
+
+## TAP BPM (`editor.c`, `analysis.c`)
+`deck_tap_bpm(k)` (k 0 / 1 deck, 2 grid editor; UI thread) takes the tap
+time (`g_tap_clock`, the test clock in test mode) and the deck position
+(latency-corrected as GRID SNAP). It needs the deck playing (not cue
+preview, brake or spin); a pause over 2 s, another track or a tempo move
+starts over. `tap_fit()`: a tap under half a beat after the last kept one is
+a double and is dropped, a gap rounds to whole beats (a missed tap), and a
+line fit gives the period. At 8 kept taps a worker thread (`SDL_CreateThread`,
+the track retained) feeds a fresh `Analyzer` with the decoded PCM and calls
+`analyzer_tempo_near(hint, 3 %)`: the fold score over the whole track, swept
+in steps of a quarter of the fold's peak width, refined, then rounded: the
+nearest whole BPM wins when the drift to it over the track is under 0.04
+beats (as `analyzer_finish()`) or, inside the taps' window, its fold is
+>= 0.99 x the best (`TEMPO_ROUND`: a short or kick-less file folds about as
+well over a few tenths of a BPM); otherwise the fraction stays, snapped to
+a .5 only when the drift to it is under 0.04 beats. (Fractional songs fold
+2-77 % worse at the whole BPM in the tests; one at 136.013, 2 %, was the closest.) The result counts as clear when
+the fold is >= 1.5, >= 1.25 x the median of the sweep, and not at the edge
+of the window; otherwise the tapped value is used, rounded to a whole BPM. The phase (with a clear
+tempo): `analyzer_attack_peaks()` over the 32 beats either side of the taps,
+which does not see the taps. The worker's analyzer keeps a second 1 ms
+envelope for it (`analyzer_want_attacks()`, the > 3 kHz band; the load-time
+analysis does not keep it). Per band (full and > 3 kHz): the 1 ms energy
+averaged over 16 ms, the rise of its log over 8 ms, the two summed and folded
+on the period at 1 ms over the whole beat; peaks at least half the highest
+and 20 ms apart are the candidates, each refined with a 4 ms average within
++-10 ms (+6 ms and +1 ms for how early the two windows read an onset,
+measured on a synthetic kick), scored as the fold peak over its mean (a
+clear kick: about 4 to 15). The taps' circular mean then picks one: score
+>= 2 (`TAP_KICK`) and >= 0.75 x the strongest (`TAP_REL`; near the taps
+only), within 0.15 beat
+(`TAP_NEAR`), the highest score x a Gaussian of the distance (sigma 0.12
+beat, `TAP_SIGMA`), so the nearest clear attack wins unless a
+slightly farther one is much stronger. The taps only choose the beat number
+(nearest the middle tap). None near the taps (a breakdown, or taps well
+off): the same over the whole track, within a quarter beat (`TAP_NEAR_T`),
+where an attack within 0.3 beat (`TAP_AROUND`) of one 1/`TAP_REL` x
+stronger does not count (a 16th: taps 60-80 ms late on a 150 BPM track
+landed on one 100 ms late; an off-beat half a beat away still counts, as on
+tracks whose off-beat bass is the stronger); none there: the whole track's nearest
+clear one at any distance. A runner-up at >= 0.7 of the winner
+(`TAP_UNSURE`), a winner past `TAP_FAR` (0.2 beat), or past `TAP_NEAR`
+with a rival >= 0.85 x the winner (`TAP_RIVAL`, counted as above) on the
+taps' other side within 0.4 beat of them (`TAP_RIVAL_D`; late taps between
+0.15 and 0.2 beat with no such rival are common and were right in the
+tests, while a miss at +94 ms on a 170 BPM track had the kick on the other side), an attack >= 1.3 x the winner
+within `TAP_AROUND` (`TAP_STRONG`; a winner near the taps is also checked
+against the whole track's attacks, the same one within 0.06 beat,
+`TAP_SAME`), or a far one makes the toast say `check the beat`. No clear
+attack at all (no clear tempo, a drone, silence): as before, `analyzer_beat_pull()` onto
+the attacks near the taps, else `beat_offset()`'s stack, else the fold's own
+phase, and the toast says `no clear kick: beats near the taps`. (The older
+pull alone followed the taps: the bare 1 ms energy of a loud bass ripples
+with its waveform, so the steepest rise within +-40 ms was nearly anywhere
+and the median sat near the window's centre.) Beat 1 is the new beat
+nearest the old beat 1.
+The worker runs at `plat_lower_thread(8)`, as the loader. Refusal: when
+the taps are more than 3 % off the old BPM and not an octave of it, the
+fold at the old BPM is measured too; if the best fold near the taps is
+under 0.6 x that (`TAP_OLD_WINS`), `refuse` is set and `tap_poll()` changes
+and saves nothing (`g_tref[k]` remembers the taps by path and the deck's
+`load_seq` -- the editor's `g_ed_seq` -- never by Track pointer, since a freed
+track's address comes back); the next refused set on the same load within
+1 % (`TAP_FORCE`) and 30 s (`TAP_FORCE_S`) is applied as tapped. A load,
+GRID SNAP, GRID UNDO and the editor's revert / open / close forget it. The
+running tap sequence is tied to the same `seq`. Taps are
+refused outright while the deck's loop is on.
+`tap_poll()` (every frame, UI thread) applies it: `bpm_change_protect()`
+first unsyncs a playing deck that follows the tapped one, and the tapped
+deck itself when it is SYNC's playing follower and `deck_air_level() > 0`
+(heard in the main mix: fader >= 10 %, crossfader gain >= 5 %, TRIM >= -26
+dB); both keep their speed exactly (the PLL's share goes into the tempo, so
+the tempo fader needs pickup as after any SYNC). That tempo can be past the
+range (up to about +-19.5 % at +-16 %): `tempo_fader()` then counts the end
+stop on that side as picking up, and `tempo_glide_poll()` (from
+`mapping_midi_poll()`, every frame) moves the tempo to the fader's value at
+1 %/s; fader moves change its goal, SYNC or another tempo change stops it.
+Then `grid_set()` + `grid_override_save()` and the undo slot, or the
+editor's `apply()`. The undo slot keeps the grid from before the first of
+several tap sets (`tap`); `none` marks a track with no grid before: undo
+removes the `.grid` and goes back to the cached analysis, or to no grid.
+Speed = 1 + tempo does not depend on the track BPM, so the tapped deck
+changes speed only as an unheard follower.
 
 ## Tempo detection, in short
 `analyzer_finish()` in `analysis.c`: onset curves at 100 Hz (kick band +
